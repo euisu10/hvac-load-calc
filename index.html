@@ -138,6 +138,12 @@ input.req:placeholder-shown{border-color:var(--warn);background:var(--reqbg)}
 .procseg{display:flex;align-items:center;gap:10px 12px;flex-wrap:wrap;padding:12px 14px 0}.procseg .seg{flex:1;min-width:300px;max-width:820px}.procseg .sb-l{font-weight:700;font-size:12.5px;color:var(--accent)}
 .rtab td input.kwreq{border:1px solid var(--warn)!important;background:var(--reqbg)!important}
 .sysbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 14px;margin-bottom:12px}.sysbar .sb-l{font-weight:700;font-size:12.5px;color:var(--accent)}.sb-seg{flex:1;min-width:260px;max-width:620px}
+.sb-seg.sb-seg3{grid-template-columns:1fr 1fr 1fr;max-width:940px;min-width:min(100%,520px)}
+.sb-opts{flex-basis:100%;display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;border-top:1px dashed var(--rule);padding-top:10px}
+.sb-opt{display:flex;align-items:center;gap:10px;flex:1;min-width:300px}.sb-opt .seg{flex:1}.sb-opt .seg button{padding:6px 10px}
+.sb-note{flex-basis:100%;margin:0;font-size:11.5px}
+.oacocmp{width:100%;border-collapse:collapse;font-size:12px}.oacocmp th,.oacocmp td{padding:5px 8px;border-bottom:1px solid var(--rule);text-align:right}.oacocmp th:first-child,.oacocmp td:first-child{text-align:left;color:var(--muted)}
+.oacocmp th{font-size:11px;font-weight:600}.oacocmp .on{background:var(--tint);color:var(--accent);font-weight:700}
 .oacwrap{grid-template-columns:minmax(0,1fr) 380px}
 @media (max-width:1050px){.oacwrap{grid-template-columns:minmax(0,1fr)}}
 /* rooms table */
@@ -520,6 +526,7 @@ const DESIGN_CONDITIONS = {
   ],
 };
 const num = v => (v !== '' && v != null && !isNaN(+v)) ? +v : null;
+const fmtN = x => (+x || 0).toLocaleString('en-US', { maximumFractionDigits: 1 });
 function tempAtRH(w, rh, P) {
   const pw = w * P / (0.622 + w) / (rh / 100); let lo = -40, hi = 60;
   for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (pws(m) > pw) hi = m; else lo = m; }
@@ -571,6 +578,8 @@ function ahuCalc({ I, L, RM, DP, S, W, saFinal, oa }, n) {
   A.heatCap = XL.roundup(A.heatRaw * I.heatSF, -2);
   // heating — summer re-heat after dehumidification (하절기 난방)
   A.tsup = RM.db - (L.total - L.proc) / n / (0.29 * A.sa);
+  // OAC 단독: 실 부하를 외기 급기로 다 처리하지 못하면 급기온도 < 노점 → 재열 불필요 (0)
+  A.tsupRaw = A.tsup; if (I.sysMode === 'oaco' && A.tsup < DP.db) A.tsup = DP.db;
   A.reheatRaw = XL.roundup(A.sa * 0.29 * (A.tsup - DP.db), 0);
   A.reheat = XL.roundup(A.reheatRaw * I.heatSF, -2);
   // company rule (Shinsung): 공냉식(DX) = 표준 실외기가 DX HEAT PUMP → 겨울철 스위칭 난방, 히팅 코일은 하절기 RE-HEATING만 적용
@@ -750,12 +759,16 @@ function roomCalc(I, rm, ix, DPz, rooms) {
     L.density = area ? L.total / area : 0; L.densityW = area ? L.total / 0.86 / area : 0;
     const ca = XL.roundup(vol * U.ach, -2), dT = RMr.db - DPz.db;
     const saLoad = dT > 0 ? XL.roundup(L.total / 0.29 / dT, -1) : 0, saTemp = vol * U.tempACH, saCa = ca * U.caRatio / 100;
-    const saFinal = Math.max(saLoad, oa, saCa, saTemp);
-    const govKey = saFinal === saLoad ? 'load' : saFinal === oa ? 'oa' : saFinal === saCa ? 'ca' : 'temp';
-    const gov = govKey === 'load' ? `부하 (ΔT ${(Math.round(dT * 100) / 100).toFixed(2)}℃)` : govKey === 'oa' ? '외기량 (O.A)' : govKey === 'ca' ? `C.A × ${U.caRatio}%` : '온도편차 환기횟수';
+    // OAC 단독 (외기 100%): 급기량 = 외기량 O.A (부하·C.A·온도편차 기준은 참고만) · 실 S.A 선정 옵션이면 AHU와 동일하게 MAX
+    const oaOnly = I.sysMode === 'oaco';   // 외조기는 리턴(R.A) 없음 → 항상 S.A = O.A
+    const saMax = Math.max(saLoad, oa, saCa, saTemp);
+    const saFinal = oaOnly ? oa : saMax;
+    const govKey = oaOnly ? 'oa' : saFinal === saLoad ? 'load' : saFinal === oa ? 'oa' : saFinal === saCa ? 'ca' : 'temp';
+    const gov = oaOnly ? '외기량 (O.A 100% · OAC 단독)' : govKey === 'load' ? `부하 (ΔT ${(Math.round(dT * 100) / 100).toFixed(2)}℃)` : govKey === 'oa' ? '외기량 (O.A)' : govKey === 'ca' ? `C.A × ${U.caRatio}%` : '온도편차 환기횟수';
     if (dT <= 0) w.push(`${tag}: 실내온도가 코일 출구(노점)온도보다 낮거나 같습니다.`);
+    if (oaOnly && saMax > oa) w.push(`${tag}: OAC 단독(O.A 100%) — 외기량 ${Math.round(oa).toLocaleString('en-US')} CMH가 실 S.A 기준 MAX ${Math.round(saMax).toLocaleString('en-US')} CMH(부하·C.A·온도편차)보다 작습니다. OAC 급기가 처리하는 현열은 약 ${Math.round(oa * 0.29 * Math.max(0, dT)).toLocaleString('en-US')} kcal/h (실 냉방부하 ${Math.round(L.total).toLocaleString('en-US')} kcal/h) — 부족분은 FCU 등 별도 장비로 처리하거나 "실 S.A 선정"을 선택하세요.`);
     const saBfu = saFinal + addBfu;
-    const air2 = { ca, dT, saLoad, saTemp, saCa, saFinal, gov, govKey, achActual: vol ? saFinal / vol : 0, caACH: vol ? ca / vol : 0, saAdd: add.sa, saTotal: saFinal + add.sa, saBfu };
+    const air2 = { ca, dT, saLoad, saTemp, saCa, saFinal, saMax, oaOnly, gov, govKey,achActual: vol ? saFinal / vol : 0, caACH: vol ? ca / vol : 0, saAdd: add.sa, saTotal: saFinal + add.sa, saBfu };
     const bfuAuto = +rm.bfuCMM > 0 ? Math.max(0, XL.roundup((ca - saBfu) / +rm.bfuCMM / 60 * (+rm.bfuSF || 1), 0)) : 0;
     const hfb = +rm.hfbCMM > 0 ? XL.roundup(saBfu / +rm.hfbCMM / 60 * (+rm.hfbSF || 1), 0) : 0;
     return { L, air2, procRows, procDensity, procTot: { H: pH, K: pK, M: pM, N: pN, kw: pKw, mode: rm.procMode === 'power' ? 'power' : 'density', usePCW, useEx }, w, bfuAuto, hfb };
@@ -843,9 +856,19 @@ function calculate(I0) {
     Sin = { id: 'OACSA', name: 'OAC SUPPLY', db, rh, ah, h };
   }
   R.air.Sin = Sin; R.air.oacMode = oacMode;
-  const ctx = { I, L, RM, DP, S: Sin, W, saFinal, oa };
+  // ---- OAC 단독 공급 (company Excel OAC sheet): 100% 외기 처리 — 난방은 기본 "외기 가열만" (면적 난방부하 0),
+  //      옵션 선택 시 "외기 + 면적 난방부하(면적 × 난방 원단위)" — 두 경우를 모두 계산해 비교
+  const oacoMode = I.sysMode === 'oaco', areaHeat = oacoMode && I.oacoAreaHeat === true;
+  R.air.oacoMode = oacoMode;
+  const Lc = oacoMode && !areaHeat ? { ...L, heat: 0 } : L;
+  const ctx = { I, L: Lc, RM, DP, S: Sin, W, saFinal, oa };
   R.ahuAll = ahuCalc(ctx, 1);
   R.ahu = ahuCalc(ctx, n);
+  if (oacoMode) {
+    const c0 = { ...ctx, L: { ...L, heat: 0 } }, c1 = { ...ctx, L };
+    R.oaco = { areaHeat, basis: 'oa', heatArea: L.heat, heatUnitTxt: RR.length === 1 ? `${fmtN(R.room.area)} m² × ${fmtN(RR[0].U.heat)} kcal/h·m²` : '룸별 면적 × 난방 원단위 합계',
+      per: { oa: ahuCalc(c0, n), area: ahuCalc(c1, n) }, all: { oa: ahuCalc(c0, 1), area: ahuCalc(c1, 1) } };
+  } else R.oaco = null;
   const A = R.ahu;
   R.per = { rsh: L.total / n, heat: L.heat / n, sa: saFinal / n, oa: oa / n };
   R.per.ra = R.per.sa - R.per.oa; R.per.oaRatio = R.per.oa / R.per.sa;
@@ -903,7 +926,7 @@ const DEFAULTS = {
     { name: 'DUCT', unit: 0.1, qty: 270, uLabel: 'mmAq/m' }, { name: 'DUCT FITTING (Duct × 100%)', unit: 27, link: 'duct' },
   ],
   chillerRT: 0, chillerQty: '', wcChillerRT: 0, wcChillerQty: '', chTab: 'air',
-  sysMode: 'ahu', oac: { tag: 'OAC-101', qty: 1, db: 20, rh: 95, ah: 0.014001, h: 13.31, ahus: [] },
+  sysMode: 'ahu', oacoAreaHeat: false, oacoSaBasis: 'oa', oac: { tag: 'OAC-101', qty: 1, db: 20, rh: 95, ah: 0.014001, h: 13.31, ahus: [] },
 };
 if (typeof module !== 'undefined') module.exports = { calculate, DEFAULTS, defaultRoom, migrateState, absHum, enth, DESIGN_CONDITIONS };
 
@@ -917,6 +940,15 @@ const PHRASES = {"BFU·HFB 수량 계산 반영": ["Include in BFU·HFB qty", "T
   '클린룸 HVAC 부하계산서': ['Clean Room HVAC Load Calculation','Bảng tính tải HVAC phòng sạch'],
   '실(ROOM) 사양': ['Room Spec','Thông số phòng'],
   '실(ROOM) 사양 · 룸별 입력': ['Room Spec · input per room','Thông số phòng · nhập theo phòng'],
+  '단독 공급': ['only supply','cấp độc lập'],
+  '외조기(OAC)가 룸 부족 외기를 직접 급기 (100% 외기)': ['OAC supplies the room make-up air directly (100% O.A)','OAC cấp trực tiếp gió tươi bổ sung cho phòng (100% O.A)'],
+  '외기 난방만': ['O.A heating only','Chỉ sưởi gió tươi'],
+  '면적 난방부하': ['area heating load','tải sưởi theo diện tích'],
+  '추가 외기 가열 (면적 난방부하 미적용)': ['Heat added O.A only (no area heating load)','Chỉ sưởi gió tươi bổ sung (không tính tải theo diện tích)'],
+  '면적 × 난방 원단위 포함': ['incl. area × heating unit load','gồm diện tích × tải sưởi đơn vị'],
+  'OAC 급기량': ['OAC supply air','Lưu lượng cấp OAC'],
+  '실 S.A 선정': ['Room S.A selection','Chọn S.A phòng'],
+  '난방 용량 비교': ['heating capacity comparison','so sánh công suất sưởi'],
 };
 let UI = { lang:'ko', skin:'black' };
 try{ const u=JSON.parse(localStorage.getItem('crLoadCalc.ui')||'{}'); Object.assign(UI,u); }catch(e){}
@@ -1237,7 +1269,12 @@ document.addEventListener('click', e=>{
   { const tg=t.closest&&t.closest('[data-toggle]'); if(tg){ const k=tg.dataset.toggle; S[k]=S[k]===false; rebuild(); toast(`${k==='useHeat'?'히팅(H/C)':'가습(HUM)'} ${S[k]?'사용':'미사용'}으로 변경했습니다.`); return; } }
   if(t.dataset.chtab){ S.chTab=t.dataset.chtab; document.querySelectorAll('[data-chtab]').forEach(b=>b.setAttribute('aria-selected', b.dataset.chtab===S.chTab)); document.querySelectorAll('.chpane').forEach(p=>p.hidden = p.dataset.pane!==S.chTab); save(); return; }
   if(t.dataset.setk){ const k=t.dataset.setk; S[k]=parseFloat(t.dataset.v); $('i_'+k).value=S[k]; update(); return; }
-  { const sb=t.closest&&t.closest('[data-sys]'); if(sb){ S.sysMode=sb.dataset.sys; rebuild(); toast(S.sysMode==='oac'?'OAC + AHU 방식: AHU 외기 = OAC 토출 공기로 계산합니다. "OAC 외조기" 탭에서 설정하세요.':'AHU 단독 방식: AHU가 외기를 직접 도입합니다.'); return; } }
+  { const sb=t.closest&&t.closest('[data-sys]'); if(sb){ const prev=S.sysMode; S.sysMode=sb.dataset.sys;
+      // 장비 번호: OAC 단독 ↔ 다른 방식 전환 시 기본 접두어만 바꿈 (직접 입력한 번호는 유지)
+      if(S.sysMode==='oaco' && prev!=='oaco' && /^AHU/i.test(S.ahuTag||'')) S.ahuTag=S.ahuTag.replace(/^AHU/i,'OAC');
+      if(S.sysMode!=='oaco' && prev==='oaco' && /^OAC/i.test(S.ahuTag||'')) S.ahuTag=S.ahuTag.replace(/^OAC/i,'AHU');
+      rebuild(); toast(S.sysMode==='oac'?'OAC + AHU 방식: AHU 외기 = OAC 토출 공기로 계산합니다. "OAC 외조기" 탭에서 설정하세요.':S.sysMode==='oaco'?'OAC 단독 공급: 외조기가 룸 부족 외기를 직접 급기합니다. 난방 용량 산정 방식을 선택하세요.':'AHU 단독 방식: AHU가 외기를 직접 도입합니다.'); return; } }
+  { const hb=t.closest&&t.closest('[data-oacoheat]'); if(hb){ S.oacoAreaHeat=hb.dataset.oacoheat==='1'; rebuild(); toast(S.oacoAreaHeat?'OAC 난방: 외기 가열 + 면적 난방부하를 함께 계산합니다.':'OAC 난방: 추가 외기 가열만 계산합니다 (면적 난방부하 미적용).'); return; } }
   { const gb=t.closest&&t.closest('[data-goto]'); if(gb){ show(gb.dataset.goto); return; } }
   if(t.id==='addOacAhu'){ S.oac.ahus=(S.oac.ahus||[]).concat([{tag:'AHU-'+(102+(S.oac.ahus||[]).length),qty:1,oa:0,src:'manual'}]); rebuild(); return; }
   if(t.id==='addOacFile'){ const f=$('oacFile'); f.value=''; f.click(); return; }
@@ -1260,12 +1297,22 @@ function rebuild(){ const open=[...document.querySelectorAll('#inputs details')]
 
 // ---------- OAC (외조기) tab ----------
 const oacOn = () => S.sysMode==='oac';
+const oacoOn = () => S.sysMode==='oaco';
+const noRA = () => S.sysMode==='oaco';   // 외조기(OAC 단독): 리턴(R.A) 없음 → R.A 표시 전부 제거
+const unitName = () => oacoOn() ? '외조기(OAC)' : '공조기';
 function sysBarHTML(){
+  const m=S.sysMode;
   return `<div class="card sysbar"><span class="sb-l">공조 방식</span>
-    <div class="seg sb-seg" role="group" aria-label="공조 방식">
-      <button type="button" data-sys="ahu" aria-pressed="${!oacOn()}"><b>AHU 단독</b><small>공조기가 외기(O.A)를 직접 도입</small></button>
-      <button type="button" data-sys="oac" aria-pressed="${oacOn()}"><b>OAC + AHU</b><small>외조기(OAC)가 외기 처리 → AHU는 OAC 급기를 도입</small></button></div>
-    ${oacOn()?`<button class="btn" data-goto="oac">OAC 외조기 탭 →</button>`:''}</div>`;
+    <div class="seg sb-seg sb-seg3" role="group" aria-label="공조 방식">
+      <button type="button" data-sys="ahu" aria-pressed="${m!=='oac'&&m!=='oaco'}"><b>AHU 단독</b><small>공조기가 외기(O.A)를 직접 도입</small></button>
+      <button type="button" data-sys="oac" aria-pressed="${m==='oac'}"><b>OAC + AHU</b><small>외조기(OAC)가 외기 처리 → AHU는 OAC 급기를 도입</small></button>
+      <button type="button" data-sys="oaco" aria-pressed="${m==='oaco'}"><b>OAC 단독 공급</b><small>외조기(OAC)가 룸 부족 외기를 직접 급기 (100% 외기)</small></button></div>
+    ${oacOn()?`<button class="btn" data-goto="oac">OAC 외조기 탭 →</button>`:''}
+    ${oacoOn()?`<div class="sb-opts">
+      <div class="sb-opt"><span class="sb-l">난방 용량</span><div class="seg" role="group" aria-label="OAC 난방 용량 산정">
+        <button type="button" data-oacoheat="0" aria-pressed="${S.oacoAreaHeat!==true}"><b>외기 난방만</b><small>추가 외기 가열 (면적 난방부하 미적용)</small></button>
+        <button type="button" data-oacoheat="1" aria-pressed="${S.oacoAreaHeat===true}"><b>외기 + 면적 난방부하</b><small>면적 × 난방 원단위 포함</small></button></div></div>
+      <p class="u sb-note">OAC 급기량 = 외기량 O.A (100% 외기 · 리턴 없음) · 두 난방 방식의 결과는 오른쪽 "OAC 단독 · 난방 용량 비교"에서 함께 확인됩니다 · 선택한 방식이 최종 용량·보고서에 적용</p></div>`:''}</div>`;
 }
 function oacHTML(){
   const O=S.oac||{}, f=(k,l,u,ph='')=>`<div class="f"><label for="o_${k}">${l}</label><input id="o_${k}" data-oac="${k}" ${k==='tag'?'':'type="number" step="any"'} value="${O[k]??''}"${ph?` placeholder="${ph}"`:''}><span class="u">${u}</span>${['ah','h'].includes(k)?`<small id="oh_${k}"></small>`:''}</div>`;
@@ -1275,7 +1322,7 @@ function oacHTML(){
      <td class="n" id="oxT${i}"></td><td class="c" style="font-size:11px;color:var(--muted)">${x.src==='file'?esc(x.file||'파일'):'직접 입력'}</td>
      <td><button class="row-x" data-deloacx="${i}" aria-label="행 삭제">×</button></td></tr>`).join('');
   return `<div class="wrap oacwrap"><div>
-    ${oacOn()?'':`<div class="card warns" style="margin-bottom:12px"><p>현재 공조 방식이 <b>AHU 단독</b>입니다. 아래 버튼으로 <b>OAC + AHU</b>로 바꾸면 OAC 계산이 적용됩니다. <button class="btn" data-sys="oac" style="margin-left:8px">OAC + AHU 적용</button></p></div>`}
+    ${oacOn()?'':`<div class="card warns" style="margin-bottom:12px"><p>현재 공조 방식이 <b>${oacoOn()?'OAC 단독 공급':'AHU 단독'}</b>입니다.${oacoOn()?' OAC 단독 공급의 외조기 용량은 "입력 · 결과" 탭(외조기(OAC) 용량)에서 확인하세요. 이 탭은 OAC + AHU 방식용입니다.':''} 아래 버튼으로 <b>OAC + AHU</b>로 바꾸면 OAC 계산이 적용됩니다. <button class="btn" data-sys="oac" style="margin-left:8px">OAC + AHU 적용</button></p></div>`}
     <details class="card" open><summary><span class="no">OAC</span>외조기 설정 · 코일 토출 조건<span class="hint">AHU는 이 토출 상태의 공기를 외기로 받음</span></summary>
       <div class="scroll" style="padding-top:0"><table class="tbl-in cond"><thead><tr><th style="width:28%">STATE</th><th>DRY BULB<br>(℃ DB)</th><th>RELA. HUMIDITY<br>(% RH)</th><th>ABS. HUMIDITY<br>(kg/kg')</th><th>ENTHALPY<br>(kcal/kg)</th></tr></thead><tbody>
         <tr class="fx"><td>SUMMER (외기 · OAC 입구)</td><td class="n" id="ot_sdb"></td><td class="n" id="ot_srh"></td><td class="n" id="ot_sah"></td><td class="n" id="ot_sh"></td></tr>
@@ -1459,9 +1506,9 @@ const AHU_MAX_SA = 130000;   // company standard: max S.A per AHU (CMH)
 function capList(A, withExtra){
   const cv = k => `${fmt(k/S.coolKcal,1)} ${cu()} · ${fmt(k/860,1)} kW`;
   return `<div class="kpis">
-      <div class="kpi3"><div class="kpi"><div class="k">급기량 S.A</div><div class="v">${fmt(A.sa)}<small>CMH</small></div><div class="ref">${fmt(A.sa/60)} CMM</div></div>
+      <div class="kpi3"${noRA()?' style="grid-template-columns:1fr 1fr"':''}><div class="kpi"><div class="k">급기량 S.A</div><div class="v">${fmt(A.sa)}<small>CMH</small></div><div class="ref">${fmt(A.sa/60)} CMM</div></div>
       <div class="kpi"><div class="k">외기량 O.A</div><div class="v">${fmt(A.oa)}<small>CMH</small></div><div class="ref">${fmt(A.oa/60)} CMM</div></div>
-      <div class="kpi"><div class="k">환기량 R.A</div><div class="v">${fmt(A.ra)}<small>CMH</small></div><div class="ref">${fmt(A.ra/60)} CMM</div></div></div>
+      ${noRA()?'':`<div class="kpi"><div class="k">환기량 R.A</div><div class="v">${fmt(A.ra)}<small>CMH</small></div><div class="ref">${fmt(A.ra/60)} CMM</div></div>`}</div>
       <div class="kpi big"><div class="k">${withExtra?'대당 냉방 용량 (1대)':'전체 냉방 용량'} <span class="pill${A.twoCoil?' w':''}">${A.twoCoil?'Pre + Re Cooling (2 COIL)':'Cooling (1 COIL)'}</span></div><div class="v">${fmt(A.cool)}<small>kcal/h</small><small>(${cv(A.cool)})</small></div></div>
       <div class="kpi"><div class="k">난방 용량 ${A.heatOff?'':`(${A.heatGov} 기준)`}</div><div class="v">${A.heatOff?'<span style="color:var(--muted);font-size:14px">미사용</span>':`${fmt(A.heatSel)}<small>kcal/h</small>`}</div>
         <div class="ref">${fmt(A.heatKw,1)} kW</div>
@@ -1481,13 +1528,36 @@ function capList(A, withExtra){
       <div><span>외기 비율</span><b>${fmt(A.oa/A.sa*100,1)} %</b></div>`:''}
     </div>`;
 }
+// OAC 단독 공급 — 난방 용량 2가지 비교 (외기 가열만 vs 외기 + 면적 난방부하), 대당 기준
+function oacoCmpHTML(){
+  const X=R.oaco, a=X.per.oa, b=X.per.area, T=R.tot, on=X.areaHeat?1:0, rdb=R.air.RM.db;
+  const cell=(v,i,d=0,u='')=>`<td class="${i===on?'on':''}">${typeof v==='string'?v:fmt(v,d)}${u}</td>`;
+  const row=(l,f,d=0,u='')=>`<tr><td>${l}</td>${cell(f(a),0,d,u)}${cell(f(b),1,d,u)}</tr>`;
+  const off=a.heatOff;
+  return `<h2>OAC 단독 · 난방 용량 비교 <span class="pill">${esc(S.ahuTag)} × ${T.n}대</span></h2>
+    <div class="list" style="padding-bottom:4px">
+      <div><span>OAC 급기량 (대당) · O.A 100%</span><b>${fmt(a.sa)} CMH<small>= 외기량 O.A</small></b></div>
+      <div><span>면적 난방부하 (전체)</span><b>${fmt(X.heatArea)} kcal/h<small>${esc(X.heatUnitTxt)}</small></b></div></div>
+    ${off?'<div class="empty" style="padding:10px 14px">히팅(H/C) 미사용 — 난방 용량 0</div>':`<div style="padding:0 14px 10px"><table class="oacocmp">
+      <tr><th>대당 기준</th><th class="${on===0?'on':''}">① 외기 난방만</th><th class="${on===1?'on':''}">② 외기 + 면적</th></tr>
+      ${row('난방부하 (대당)',x=>x.heatLoad,0)}
+      ${row('입구온도 E.T (외기 혼합)',x=>x.et,1,'℃')}
+      ${row('출구온도 L.T',x=>x.lt,1,'℃')}
+      ${row(`동절기 난방 × ${S.heatSF}`,x=>x.heatCap)}
+      ${row(`하절기 재열 × ${S.heatSF}`,x=>x.reheat)}
+      ${row('선정 난방용량 kcal/h',x=>`<b>${fmt(x.heatSel)}</b>`)}
+      ${row('선정 난방용량 kW',x=>x.heatKw,1)}
+      ${row(`합계 (× ${T.n}대)`,x=>x.heatSel*T.n)}
+    </table>
+    <p class="u" style="margin:6px 0 0;font-size:11.5px">L.T = 실내 ${rdb}℃ + 난방부하 ÷ (0.29 × S.A) · 용량 = S.A × 0.29 × (L.T − E.T) × ${S.heatSF} · 차이 ② − ① = <b>${fmt(b.heatSel-a.heatSel)} kcal/h</b> (대당) · 현재 적용: <b>${on?'② 외기 + 면적 난방부하':'① 외기 난방만'}</b>${a.heatHP?' · 공냉식 DX: 하절기 재열 기준 선정':''}</p></div>`}`;
+}
 function renderSide(){
   const L=R.load, A=R.ahu, B=R.ahuAll, T=R.tot, a2=R.air2;
   if(!$('sideRoom')){
     $('side').innerHTML = `<div class="card" id="sideRoom"></div><div class="card" id="sideOac" hidden></div>
-      <div class="card"><h2>공조기 용량 — 전체 <span class="pill">실 전체 기준</span></h2><div id="sideAll"></div></div>
-      <div class="card"><h2>공조기 용량 — 대당</h2>
-        <div class="ahuin"><div><label for="i_ahuTag">공조기 No.</label><input id="i_ahuTag" data-k="ahuTag" value="${esc(S.ahuTag)}"></div><div><label for="i_ahuQty">공조기 대수 (대)</label><input id="i_ahuQty" data-k="ahuQty" type="number" min="1" step="1" value="${S.ahuQty}"></div><div id="ahuQtyHint" style="grid-column:1/-1;font-size:11.5px;color:var(--muted)"></div></div>
+      <div class="card"><h2><span id="unitAllT">공조기 용량 — 전체</span> <span class="pill">실 전체 기준</span></h2><div id="sideAll"></div></div>
+      <div class="card"><h2 id="unitPerT">공조기 용량 — 대당</h2>
+        <div class="ahuin"><div><label for="i_ahuTag" id="unitTagL">공조기 No.</label><input id="i_ahuTag" data-k="ahuTag" value="${esc(S.ahuTag)}"></div><div><label for="i_ahuQty" id="unitQtyL">공조기 대수 (대)</label><input id="i_ahuQty" data-k="ahuQty" type="number" min="1" step="1" value="${S.ahuQty}"></div><div id="ahuQtyHint" style="grid-column:1/-1;font-size:11.5px;color:var(--muted)"></div></div>
         <div id="sidePer"></div></div>
       <div class="card"><h2>칠러 선정 (참고)</h2>
         <div class="chtabs" role="tablist">${Object.entries(CH_TYPES).map(([k,v])=>`<button type="button" role="tab" data-chtab="${k}" aria-selected="${S.chTab===k}">${v.name} 선정</button>`).join('')}</div>
@@ -1513,11 +1583,11 @@ function renderSide(){
         [`C.A × ${fmt(r.U.caRatio)}%`, `C.A ${fmt(a.ca)} CMH × ${fmt(r.U.caRatio)}%`, a.saCa],
         ['온도편차 풍량', `실용적 ${fmt(r.vol)} m³ × ${r.U.tempACH}회/h (±${r.rm.roomTtol}℃)`, a.saTemp]];
       const gi=keys.indexOf(a.govKey);
-      return `<div class="sabox"><div class="sah"><span>급기량 S.A 선정 과정</span><small>4개 기준 중 최대값 선정</small></div>
+      return `<div class="sabox"><div class="sah"><span>급기량 S.A 선정 과정</span><small>${a.oaOnly?'OAC 단독 · O.A 100%':'4개 기준 중 최대값 선정'}</small></div>
         ${c.map((x,i)=>`<div class="cand${i===gi?' on':''}"><span class="no">${i+1}</span><span>${x[0]}</span><span class="tag">${i===gi?'✔ 선정':''}</span><span class="val">${fmt(x[2])} CMH</span><span class="fm">${x[1]}</span></div>`).join('')}
         ${a.saAdd>0?`<div class="cand add"><span class="no">+</span><span>추가 S/A · ${r.addSa.label}</span><span class="tag">가산</span><span class="val">+${fmt(a.saAdd)} CMH</span><span class="fm">${addSaWhy(r.addSa)}</span></div>`:''}
-        <div class="res"><span class="l">최종 급기량 S.A<small>= MAX(${nums}) = ${nums[gi]} ${c[gi][0]}${a.saAdd>0?` ${fmt(a.saFinal)} + 추가 S/A ${fmt(a.saAdd)}`:''}</small></span><span class="v">${fmt(a.saTotal)}<small>CMH</small></span></div></div>`; }
-    return `<div class="sabox"><div class="sah"><span>급기량 S.A 선정 과정 — 룸별</span><small>룸마다 4개 기준 중 최대값 → 합계</small></div>
+        <div class="res"><span class="l">최종 급기량 S.A<small>${a.oaOnly?'= ② 외기량 O.A (OAC 단독 · 100% 외기)':`= MAX(${nums}) = ${nums[gi]} ${c[gi][0]}`}${a.saAdd>0?` ${fmt(a.saFinal)} + 추가 S/A ${fmt(a.saAdd)}`:''}</small></span><span class="v">${fmt(a.saTotal)}<small>CMH</small></span></div></div>`; }
+    return `<div class="sabox"><div class="sah"><span>급기량 S.A 선정 과정 — 룸별</span><small>${r0.air2.oaOnly?'OAC 단독 · 룸마다 O.A 100% → 합계':'룸마다 4개 기준 중 최대값 → 합계'}</small></div>
       ${RR.map(r=>{ const a=r.air2, gi=keys.indexOf(a.govKey), c=[a.saLoad,r.oa.oa,a.saCa,a.saTemp];
         return `<div class="cand on" style="box-shadow:none;background:transparent;color:var(--ink)"><span class="no">${r.ix+1}</span><span>${esc(r.name)}</span><span class="tag">${nums[gi]} ${esc(a.gov)}${a.saAdd>0?' + 추가':''}</span><span class="val">${fmt(a.saTotal)} CMH</span>
           <span class="fm">${c.map((v,j)=>`${j===gi?'<b>':''}${nums[j]} ${fmt(v)}${j===gi?'</b>':''}`).join(' · ')}${a.govKey==='load'?` · ΔT ${fmt(a.dT,2)}℃`:''}${a.saAdd>0?`<br>+ 추가 S/A ${r.addSa.label} ${fmt(a.saAdd)} CMH (${addSaWhy(r.addSa)})`:''}</span></div>`; }).join('')}
@@ -1538,7 +1608,7 @@ function renderSide(){
       <div><span>FAN (BFU)</span><b>${fmt(L.fan)} kcal/h</b></div>
       <div><span>소계</span><b>${fmt(L.sub)} kcal/h</b></div>
       <div style="background:var(--tint);padding-left:6px;padding-right:6px"><span><b style="font-family:var(--f-body);font-weight:700">합계 TOTAL</b> (S.F : ${one?fmt(r0.U.sf)+'%':'룸별'})</span><b style="font-weight:700">${fmt(L.total)} kcal/h</b></div>
-      <div><span>난방부하</span><b>${fmt(L.heat)} kcal/h</b></div>
+      <div><span>난방부하 (면적 × 원단위)${R.oaco?` <span class="pill${R.oaco.areaHeat?'':' w'}">${R.oaco.areaHeat?'OAC 난방에 적용':'OAC 난방 미적용'}</span>`:''}</span><b>${fmt(L.heat)} kcal/h</b></div>
       <div><span>순환풍량 C.A ${one?`(실용적 × ${r0.U.ach}회)`:'(룸별 합계)'}</span><b>${fmt(a2.ca)} CMH</b></div>
     </div>
     ${saBox}
@@ -1558,7 +1628,10 @@ function renderSide(){
       <div><span>대수 분할 (기준 ${fmt(O.maxSa)} CMH/대)</span><b>${O.n}대 적용 · 권장 ${O.rec}대 이상${O.over?' ⚠':''}</b></div>
       <div><span>Q/L × 1000 (대당)</span><b>${fmt(O.coilIdx,2)} → ${O.twoCoil?'Pre + Re':'1 COIL'}</b></div>
       <div><span>OAC 총 냉방 (× ${O.n}대)</span><b>${fmt(O.tot.cool)} kcal/h<small>${fmt(O.tot.cool/860,1)} kW</small></b></div>
-      <div style="border-bottom:0"><button class="btn" data-goto="oac">OAC 상세 →</button></div></div>`; }
+      <div style="border-bottom:0"><button class="btn" data-goto="oac">OAC 상세 →</button></div></div>`;
+    if(R.oaco){ so.hidden=false; so.innerHTML=oacoCmpHTML(); } }
+  { const u=unitName(), st=(id,v)=>{ const e=$(id); if(e) e.textContent=v; };
+    st('unitAllT', `${u} 용량 — 전체`); st('unitPerT', `${u} 용량 — 대당`); st('unitTagL', oacoOn()?'OAC No.':'공조기 No.'); st('unitQtyL', `${oacoOn()?'OAC':'공조기'} 대수 (대)`); }
   $('sideAll').innerHTML = capList(B,false);
   $('psyBody').innerHTML = `<div class="lbl" style="margin:0 0 6px;font-weight:600">공조 풍량 배분 (AIR FLOW DIAGRAM)</div>` + airflowSVG() + `<div class="lbl" style="margin:14px 0 6px;font-weight:600">습공기 선도 (PSYCHROMETRIC CHART)</div>` + psychroSVG() + `<div class="scroll" style="padding:8px 0 0">${psychroTable('tbl-in psyt')}</div>`;
   const cv = k => `${fmt(k/S.coolKcal,1)} ${cu()} · ${fmt(k/860,1)} kW`;
@@ -1615,11 +1688,12 @@ function airflowSVG(forReport){
   const lead=x=>`<line x1="${x}" y1="${ay0}" x2="${x}" y2="${ay0-12}" stroke="${ink}" stroke-dasharray="2 2"/>`;
   let g='';
   g+=duct(`M14,${ym+18} L${ax0-4},${ym+18}`,cO,'o');
-  g+=duct(`M${rc},${ry0} L${rc},58 L185,58 L185,${ay0-4}`,cR,'r','7 4');
+  const nr=noRA();
+  if(!nr) g+=duct(`M${rc},${ry0} L${rc},58 L185,58 L185,${ay0-4}`,cR,'r','7 4');
   g+=duct(`M${ax1},${ym} L${rx0-4},${ym}`,cS,'s');
   g+=duct(`M${rx0+28},${ry1} L${rx0+28},286`,cE,'e')+duct(`M${rx1-28},${ry1} L${rx1-28},286`,cE,'e');
   const two=A.twoCoil;
-  const sec=[[ax0,220,'MIX',tl('혼합','Mixing','Hòa trộn')],[220,270,'FILTER','G4+F8']]
+  const sec=[[ax0,220,nr?'O.A':'MIX',nr?tl('외기 도입','O.A inlet','Gió tươi vào'):tl('혼합','Mixing','Hòa trộn')],[220,270,'FILTER','G4+F8']]
     .concat(two?[[270,325,'PRE C/C',tl('예냉','Pre-cool','Làm lạnh 1')],[325,380,'RE C/C',tl('재냉','Re-cool','Làm lạnh 2')]]:[[270,380,'COOLING C/C','1 COIL']])
     .concat([[380,435,'H/C',tl('재열·난방','Re-heat','Gia nhiệt')],[435,490,'HUM',tl('가습','Humid.','Tạo ẩm')],[490,ax1,'FAN','S.A FAN']]);
   g+=`<rect x="${ax0}" y="${ay0}" width="${ax1-ax0}" height="${ay1-ay0}" rx="9" fill="#f4f7fa" stroke="${ink}" stroke-width="1.6"/>`;
@@ -1648,15 +1722,15 @@ function airflowSVG(forReport){
     <text x="${rc}" y="${ry0+28}" text-anchor="middle" class="rm">${esc(roomLabel())}</text>
     <text x="${rc}" y="${ry0+46}" text-anchor="middle" class="ss">${Number.isInteger(by.R.t)?by.R.t:fmt(by.R.t,1)}℃ / ${fmt(R.air.RM.rh,0)}% RH</text>`;
   if(R.air.oacMode) g+=`<text x="14" y="${ym-12}" class="ss">${esc(S.oac.tag)} S.A · ${fmt(R.air.Sin.db,1)}℃/${fmt(R.air.Sin.rh,0)}% (${tl('하절기','summer','hè')})</text>`;
-  g+=node(70,ym+18,['S1','W1'])+lead(220)+node(220,ay0-20,['S2','W2'])+lead(380)+node(380,ay0-20,['S3'])+(A.heatOff?'':lead(435)+node(435,ay0-20,['W3']));
+  g+=node(70,ym+18,['S1','W1'])+(nr?'':lead(220)+node(220,ay0-20,['S2','W2']))+lead(380)+node(380,ay0-20,['S3'])+(A.heatOff?'':lead(435)+node(435,ay0-20,['W3']));
   g+=node(652,ym,['S4','W4'])+node(rc,ry1-24,['R']);
   // flow tags — whole room
-  g+=tag(80,ym+52,R.air.oacMode?'OAC':'O.A',`${fmt(B.oa)} CMH`,cO)+tag(440,58,'R.A',`${fmt(B.ra)} CMH`,cR)+tag(652,ym+34,'S.A',`${fmt(B.sa)} CMH`,cS);
+  g+=tag(80,ym+52,R.air.oacMode?'OAC':'O.A',`${fmt(B.oa)} CMH`,cO)+(nr?'':tag(440,58,'R.A',`${fmt(B.ra)} CMH`,cR))+tag(652,ym+34,'S.A',`${fmt(B.sa)} CMH`,cS);
   g+=`<rect x="${rx0-10}" y="290" width="${rx1-rx0+20}" height="24" rx="12" fill="#fff" stroke="${cE}" stroke-width="1.4"/><text x="${rc}" y="306" text-anchor="middle" class="tv"><tspan fill="${cE}" font-weight="700">E.A</tspan> ${fmt(ea)}  <tspan fill="${cE}" font-weight="700">P.A</tspan> ${fmt(pa)}</text>`;
   // per-unit capacity panel (key result — 1대당 용량)
   { const py=326, px=14, pw=W-28, hh=24;
     const cvU=k=>`${fmt(k/S.coolKcal,1)} ${cu()} · ${fmt(k/860,1)} kW`;
-    const tiles=[['S.A',fmt(A.sa),'CMH',cS,''],['O.A',fmt(A.oa),'CMH',cO,''],['R.A',fmt(A.ra),'CMH',cR,'']]
+    const tiles=[['S.A',fmt(A.sa),'CMH',cS,''],['O.A',fmt(A.oa),'CMH',cO,''],...(nr?[]:[['R.A',fmt(A.ra),'CMH',cR,'']])]
       .concat(two?[['PRE C/C',fmt(A.pre),'kcal/h',cS,cvU(A.pre)],['RE C/C',fmt(A.re),'kcal/h',cS,cvU(A.re)]]:[['COOLING C/C',fmt(A.cool),'kcal/h',cS,cvU(A.cool)]])
       .concat([['HEATING',A.heatOff?tl('미사용','NOT USED','KHÔNG DÙNG'):fmt(A.heatSel),'kcal/h',A.heatOff?'#9aa6b2':cE,A.heatOff?'':`${fmt(A.heatKw,1)} kW`],['HUMID.',A.humOff?tl('미사용','NOT USED','KHÔNG DÙNG'):fmt(A.hum),'kg/h',A.humOff?'#9aa6b2':cS,A.humOff?'':`${fmt(A.hum*HUM_KW_PER_KGH,1)} kW`]]);
     g+=`<rect x="${px}" y="${py}" width="${pw}" height="88" rx="9" fill="#fff" stroke="${ink}" stroke-width="1.4"/>
@@ -1671,15 +1745,15 @@ function airflowSVG(forReport){
         ${sub?`<text x="${x+11}" y="${y+46}" class="tsb"${sub.length*5.6>tw-16?` textLength="${tw-16}" lengthAdjust="spacingAndGlyphs"`:''}>${sub}</text>`:''}`; });
   }
   let cy=440;
-  const cards=[['S1','W1',R.air.oacMode?tl('OAC 토출 / 외기','OAC S.A / O.A','OAC / gió tươi'):tl('외기 O.A','Outdoor O.A','Gió tươi O.A')],['S2','W2',tl('혼합 MIXED','Mixed air','Hòa trộn')],['S3',null,tl('코일 출구','Coil leaving','Ra khỏi coil')],[null,'W3',tl('가열 후','After heating','Sau gia nhiệt')],['S4','W4',tl('급기 S.A','Supply S.A','Gió cấp S.A')],['R',null,tl('실내 ROOM','Room','Phòng')]];
-  const cw=(W-28-5*8)/6;
+  const cards=[['S1','W1',R.air.oacMode?tl('OAC 토출 / 외기','OAC S.A / O.A','OAC / gió tươi'):tl('외기 O.A','Outdoor O.A','Gió tươi O.A')],...(nr?[]:[['S2','W2',tl('혼합 MIXED','Mixed air','Hòa trộn')]]),['S3',null,tl('코일 출구','Coil leaving','Ra khỏi coil')],[null,'W3',tl('가열 후','After heating','Sau gia nhiệt')],['S4','W4',tl('급기 S.A','Supply S.A','Gió cấp S.A')],['R',null,tl('실내 ROOM','Room','Phòng')]];
+  const cw=(W-28-(cards.length-1)*8)/cards.length;
   g+=`<text x="14" y="${cy-8}" class="hd">${tl('상태점','State points','Điểm trạng thái')} (DB ℃ · ${tl('엔탈피','Enthalpy','Enthalpy')} kcal/kg) — ${esc(S.ahuTag)} ${tl('1대 기준','per unit','mỗi máy')}</text>`;
   cards.forEach(([s,w,nm],i)=>{ const x=14+i*(cw+8), ids=[s,w].filter(Boolean);
     g+=`<rect x="${x}" y="${cy}" width="${cw}" height="58" rx="7" fill="#f6f8fa" stroke="#cfd6de"/>`+node(x+10+(ids.join('·').length*6.6+16)/2,cy+15,ids)+`<text x="${x+cw-8}" y="${cy+19}" text-anchor="end" class="ss">${nm}</text>`;
     const line=(id,yy,c,pre)=>{ const p=by[id]; return `<text x="${x+9}" y="${yy}" class="pv" fill="${c}"><tspan class="pp">${pre}</tspan> ${fmt(p.t,1)}℃ · ${fmt(p.h,2)}</text>`; };
     if(s==='R') g+=line('R',cy+38,ink,tl('실내','ROOM','PHÒNG'))+`<text x="${x+10}" y="${cy+51}" class="pv" fill="${mut}">${fmt(R.air.RM.rh,0)}% · ${fmt(by.R.w,5)}</text>`;
     else { if(s) g+=line(s,cy+36,red,SUM); if(w) g+=line(w,s?cy+50:cy+36,blu,WIN); } });
-  g+=`<text x="14" y="${H-12}" class="lg2">S.A ${fmt(B.sa)} = O.A ${fmt(B.oa)} + R.A ${fmt(B.ra)} CMH   ·   O.A ${fmt(B.oa)} = E.A ${fmt(ea)} + P.A(${tl('가압·누기','pressurization/leak','tạo áp/rò rỉ')}) ${fmt(pa)} CMH   ·   O.A ${tl('비율','ratio','tỷ lệ')} ${fmt(B.oa/B.sa*100,1)}%</text>`;
+  g+=`<text x="14" y="${H-12}" class="lg2">S.A ${fmt(B.sa)} = ${nr?`O.A ${fmt(B.oa)} CMH (100% ${tl('외기','O.A','gió tươi')})`:`O.A ${fmt(B.oa)} + R.A ${fmt(B.ra)} CMH`}   ·   O.A ${fmt(B.oa)} = E.A ${fmt(ea)} + P.A(${tl('가압·누기','pressurization/leak','tạo áp/rò rỉ')}) ${fmt(pa)} CMH   ·   O.A ${tl('비율','ratio','tỷ lệ')} ${fmt(B.oa/B.sa*100,1)}%</text>`;
   g+=`<text x="${W-14}" y="14" text-anchor="end" class="lg"><tspan fill="${red}">■</tspan> ${tl('하절기','SUMMER','HÈ')}  <tspan fill="${blu}">■</tspan> ${tl('동절기','WINTER','ĐÔNG')} · ${tl('번호 = 습공기 선도 상태점','No. = psychrometric chart state point','Số = điểm trạng thái trên biểu đồ trắc ẩm')}</text>`;
   return `<svg viewBox="0 0 ${W} ${H}" class="psy afd" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="AIR FLOW DIAGRAM">
     <defs>${mk('o',cO)}${mk('r',cR)}${mk('s',cS)}${mk('e',cE)}</defs>
@@ -1707,6 +1781,7 @@ function psyPoints(){
     {id:'W4',name:A.humOff?'급기 (가습 없음)':'가습 후 (급기)',en:A.humOff?'SUPPLY (NO HUMID.)':'AFTER HUMIDIFICATION',t:A.heatOff?A.et:A.lt,w:A.humOff?A.eh:a.RM.ah,c:'#1d5fa8'},
   ];
   pts.forEach(p=>{ p.rh=Math.min(100,rhFrom(p.t,p.w,P)); p.h=enth(p.t,p.w); });
+  if(a.oacoMode) return pts.filter(p=>p.id!=='S2'&&p.id!=='W2');   // OAC 단독: 리턴 없음 → 혼합점 없음 (외기 = 코일 입구)
   if(a.oacMode){ const s1=pts.find(p=>p.id==='S1'); s1.h=a.Sin.h; s1.rh=a.Sin.rh; }
   return pts;
 }
@@ -1745,24 +1820,24 @@ function psyChart(season, forReport){
     let t=tb; while(t>ta&&absHum(t,rh,P)>wb) t-=0.1; const w=absHum(t,rh,P); if(w>=wa) g+=`<text x="${X(t)-3}" y="${t<tb?mt+10:Y(w)-3}" text-anchor="end" class="rl">${rh}%</text>`; }
   curves+=`<path d="${path(wsat)}" fill="none" stroke="${K}" stroke-width="1.8"/>`;
   // processes
-  const mixId=sum?'S2':'W2', oaId=sum?'S1':'W1', steps=[];
+  const noMix=!!R.air.oacoMode, oaId=sum?'S1':'W1', mixId=noMix?oaId:(sum?'S2':'W2'), steps=[];
   if(sum){
     if(by.S0) steps.push({a:by.S0,b:by.S1,lb:tl('OAC 냉각·제습','OAC cooling · dehum.','OAC làm lạnh · tách ẩm')});
-    steps.push({a:by.S2,b:by.S3,lb:A.twoCoil?tl('냉각·제습 (Pre + Re 코일)','Cooling · dehum. (Pre + Re coil)','Làm lạnh · tách ẩm (Pre + Re)'):tl('냉각·제습','Cooling · dehum.','Làm lạnh · tách ẩm')});
-    steps.push({a:by.S3,b:by.S4,lb:tl('재열','Re-heat','Gia nhiệt lại'),off:Math.abs(Y(by.S2.w)-Y(by.S3.w))<0.35*Math.abs(X(by.S2.t)-X(by.S3.t))?8:0});   // 냉각선과 겹치면 아래로 평행 이동
+    steps.push({a:by[mixId],b:by.S3,lb:A.twoCoil?tl('냉각·제습 (Pre + Re 코일)','Cooling · dehum. (Pre + Re coil)','Làm lạnh · tách ẩm (Pre + Re)'):tl('냉각·제습','Cooling · dehum.','Làm lạnh · tách ẩm')});
+    steps.push({a:by.S3,b:by.S4,lb:tl('재열','Re-heat','Gia nhiệt lại'),off:Math.abs(Y(by[mixId].w)-Y(by.S3.w))<0.35*Math.abs(X(by[mixId].t)-X(by.S3.t))?8:0});   // 냉각선과 겹치면 아래로 평행 이동
     steps.push({a:by.S4,b:by.R,lb:tl('급기 → 실내 (실내 부하)','Supply → room (room load)','Gió cấp → phòng'),room:1});
   } else {
-    steps.push({a:by.W2,b:by.W3,lb:tl('가열','Heating','Gia nhiệt')});
+    steps.push({a:by[mixId],b:by.W3,lb:tl('가열','Heating','Gia nhiệt')});
     steps.push({a:by.W3,b:by.W4,lb:tl('가습','Humidification','Tạo ẩm')});
     steps.push({a:by.W4,b:by.R,lb:tl('급기 → 실내','Supply → room','Gió cấp → phòng'),room:1});
   }
   const live=steps.filter(s=>Math.hypot(X(s.b.t)-X(s.a.t),Y(s.b.w)-Y(s.a.w))>3);
   const obs=[], seg=[]; const addSeg=(a,b)=>{ const x0=X(a.t),y0=Y(a.w),x1=X(b.t),y1=Y(b.w),L=Math.hypot(x1-x0,y1-y0),n=Math.max(1,Math.ceil(L/4)); for(let i=0;i<=n;i++){ const x=x0+(x1-x0)*i/n,y=y0+(y1-y0)*i/n; obs.push([x-2,y-2,x+2,y+2,1]); } };
   let lines='';
-  [[by[oaId],by[mixId]],[by.R,by[mixId]]].forEach(([a,b])=>{ lines+=`<line x1="${X(a.t)}" y1="${Y(a.w)}" x2="${X(b.t)}" y2="${Y(b.w)}" stroke="${C}" stroke-width="2" stroke-dasharray="7 4"/>`; addSeg(a,b); });
+  (noMix?[]:[[by[oaId],by[mixId]],[by.R,by[mixId]]]).forEach(([a,b])=>{ lines+=`<line x1="${X(a.t)}" y1="${Y(a.w)}" x2="${X(b.t)}" y2="${Y(b.w)}" stroke="${C}" stroke-width="2" stroke-dasharray="7 4"/>`; addSeg(a,b); });
   // 외기부하 참고 보조선 (하절기 S1 → S3) — 계산에는 사용하지 않음
   let oaRef='';
-  if(sum&&by.S1&&by.S3){ const a=by.S1,b=by.S3, x0=X(a.t),y0=Y(a.w),x1=X(b.t),y1=Y(b.w);
+  if(sum&&!noMix&&by.S1&&by.S3){ const a=by.S1,b=by.S3, x0=X(a.t),y0=Y(a.w),x1=X(b.t),y1=Y(b.w);
     lines=`<line x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" stroke="#8d99a6" stroke-width="1.4" stroke-dasharray="9 3 2 3"/>`+lines; addSeg(a,b);
     const mx=x0+(x1-x0)*0.42, my=y0+(y1-y0)*0.42, ang=Math.atan2(y1-y0,x1-x0)*180/Math.PI, rot=ang>90||ang<-90?ang+180:ang;
     oaRef=`<text transform="translate(${mx.toFixed(1)},${(my-5).toFixed(1)}) rotate(${rot.toFixed(1)})" text-anchor="middle" class="tt" fill="#6b7785" paint-order="stroke" stroke="#fff" stroke-width="3">${tl('외기부하 (참고)','O.A load (ref.)','Tải gió tươi (tham khảo)')}</text>`; }
@@ -1804,16 +1879,16 @@ function psyChart(season, forReport){
     <rect x="${ml}" y="${mt}" width="${pw}" height="${ph}" fill="none" stroke="#9aa6b2"/>
     <g clip-path="url(#${uid}clip)">${lines}</g>${oaRef}${leads}${numsSvg}${pts.map(mark).join('')}${badges}
     <text x="${ml}" y="18" class="ti" fill="${C}">${title}</text>
-    <g transform="translate(${ml},30)" class="tt"><line x1="0" y1="-3" x2="22" y2="-3" stroke="${C}" stroke-width="2" stroke-dasharray="7 4"/><text x="27" y="0">${tl('혼합','mixing','hòa trộn')}</text>
+    <g transform="translate(${ml},30)" class="tt">${noMix?'':`<line x1="0" y1="-3" x2="22" y2="-3" stroke="${C}" stroke-width="2" stroke-dasharray="7 4"/><text x="27" y="0">${tl('혼합','mixing','hòa trộn')}</text>`}
       <line x1="72" y1="-3" x2="96" y2="-3" stroke="${C}" stroke-width="3"/><path d="M96,-8 L105,-3 L96,2 z" fill="${C}"/><text x="110" y="0">${tl('처리 과정','process','quá trình')}</text>
       <line x1="170" y1="-3" x2="194" y2="-3" stroke="${G}" stroke-width="1.6" stroke-dasharray="2 4" stroke-linecap="round"/><text x="199" y="0">${tl('급기 → 실내','supply → room','cấp → phòng')}</text>
-      <path d="M${286},-9 L${292},-3 L${286},3 L${280},-3 Z" fill="#fff" stroke="${K}" stroke-width="1.6"/><text x="297" y="0">R ${tl('실내','room','phòng')}</text>${sum?`<line x1="345" y1="-3" x2="375" y2="-3" stroke="#8d99a6" stroke-width="1.4" stroke-dasharray="9 3 2 3"/><text x="380" y="0">${tl('외기부하 참고','O.A load ref.','tải gió tươi')}</text>`:''}</g>
+      <path d="M${286},-9 L${292},-3 L${286},3 L${280},-3 Z" fill="#fff" stroke="${K}" stroke-width="1.6"/><text x="297" y="0">R ${tl('실내','room','phòng')}</text>${sum&&!noMix?`<line x1="345" y1="-3" x2="375" y2="-3" stroke="#8d99a6" stroke-width="1.4" stroke-dasharray="9 3 2 3"/><text x="380" y="0">${tl('외기부하 참고','O.A load ref.','tải gió tươi')}</text>`:''}</g>
     <text x="${ml+pw}" y="30" text-anchor="end" class="tt">${tl('점선 h = 엔탈피 kcal/kg · 곡선 = 상대습도 %','dashed h = enthalpy kcal/kg · curves = RH %','nét đứt h = enthalpy · đường cong = RH %')}</text>
     <text x="${ml+pw/2}" y="${H-4}" text-anchor="middle" class="tt">${tl('건구온도 DB (℃)','Dry bulb DB (℃)','Nhiệt độ khô DB (℃)')}</text>
     <text transform="translate(${W-6},${mt+ph/2}) rotate(-90)" text-anchor="middle" class="tt">${tl('절대습도','Abs. humidity','Độ ẩm tuyệt đối')} (kg/kg')</text></svg>`;
-  const cap=`<div class="psycap"><span style="color:${C};font-weight:700">${by[oaId].id} + R → ${mixId}</span> ${tl('혼합 (외기 + 환기)','mixing (O.A + R.A)','hòa trộn (gió tươi + hồi)')}`
+  const cap=`<div class="psycap">${noMix?`<span style="color:${C};font-weight:700">${by[oaId].id}</span> ${tl('외기 100% (리턴 없음) = 코일 입구','100% O.A (no return) = coil inlet','100% gió tươi = vào coil')}`:`<span style="color:${C};font-weight:700">${by[oaId].id} + R → ${mixId}</span> ${tl('혼합 (외기 + 환기)','mixing (O.A + R.A)','hòa trộn (gió tươi + hồi)')}`}`
     + live.map(s=>` · <span><b style="color:${s.room?G:C}">${s.no}</b> ${s.a.id} → ${s.b.id} ${s.lb}</span>`).join('')
-    + (sum&&by.S1&&by.S3?` · <span style="color:#6b7785">${by.S1.id} ⇢ S3 ${tl('외기부하 (참고)','O.A load (ref.)','tải gió tươi (TK)')} = O.A ${fmt(A.oa)} × 1.2 × (${fmt(by.S1.h,2)} − ${fmt(by.S3.h,2)}) = <b>${fmt(A.oa*1.2*(by.S1.h-by.S3.h))} kcal/h</b></span>`:'')
+    + (sum&&!noMix&&by.S1&&by.S3?` · <span style="color:#6b7785">${by.S1.id} ⇢ S3 ${tl('외기부하 (참고)','O.A load (ref.)','tải gió tươi (TK)')} = O.A ${fmt(A.oa)} × 1.2 × (${fmt(by.S1.h,2)} − ${fmt(by.S3.h,2)}) = <b>${fmt(A.oa*1.2*(by.S1.h-by.S3.h))} kcal/h</b></span>`:'')
     + (steps.length>live.length?` · <span style="color:var(--muted)">${steps.filter(s=>!live.includes(s)).map(s=>s.lb).join(', ')} ${tl('없음','none','không có')}</span>`:'')+`</div>`;
   return `<figure>${svg}${cap}</figure>`;
 }
@@ -1852,7 +1927,7 @@ function capTable(B, A, T){
     : '* 난방 용량 선정 — 수냉식 (HEAT PUMP 미사용) · 실외기 난방이 없으므로 동절기 HEATING과 하절기 RE-HEATING을 모두 계산하여 큰 값을 히팅 코일 용량으로 적용합니다.'}</p>`;
   return heatNote ? capTableHTML() + heatNote : capTableHTML();
   function capTableHTML(){ return `<table class="rt"><tr><th>ITEM</th><th>전체 (실 전체 기준)</th><th>대당 (1대)</th><th>합계 (대당 × ${T.n})</th><th>UNIT</th></tr>
-   ${row('SUPPLY AIR',B.sa,A.sa,T.sa,'CMH','a')}${row('OUTSIDE AIR<br><span class="note">O.A RATIO = O.A ÷ S.A</span>',B.oa,A.oa,T.oa,'CMH','a',1)}${row('RETURN AIR',B.ra,A.ra,T.ra,'CMH','a')}
+   ${row('SUPPLY AIR',B.sa,A.sa,T.sa,'CMH','a')}${row('OUTSIDE AIR<br><span class="note">O.A RATIO = O.A ÷ S.A</span>',B.oa,A.oa,T.oa,'CMH','a',1)}${noRA()?'':row('RETURN AIR',B.ra,A.ra,T.ra,'CMH','a')}
    <tr class="grp"><td colspan="5">COOLING CAPACITY · 냉방 용량</td></tr>
    ${row('PRE COOLING',B.pre,A.pre,T.pre,'kcal/h',1)}${row('RE COOLING',B.re,A.re,T.re,'kcal/h',1)}
    <tr class="tot"><td>COOLING TOTAL</td><td class="n hl">${stk(B.cool)}</td><td class="n hl">${stk(A.cool)}</td><td class="n hl">${stk(T.cool)}</td><td class="c">kcal/h</td></tr>
@@ -1870,7 +1945,7 @@ function buildReport(){
     ['1. CLEAN ROOM SPECIFICATION',0,2],['1-1. ROOM CONDITION',1,2],
     ['2. H.V.A.C LOAD CALCULATION',0,2],['2-1. OUT AIR CONDITION (GIVEN DATA)',1,2],['2-2. MAKE-UP AIR (O.A) CALCULATION',1,3],['2-3. PROCESS EQUIPMENT COOLING LOAD',1,3],
     ['2-4. ROOM LOAD CALCULATION',1,3],['2-5. AIR VOLUME (C.A / S.A / BFU / HFB)',1,4],['2-6. AHU SUMMARY',1,4],
-    ['3. AHU CALCULATION & EQUIPMENT SCHEDULE',0,5],['3-1. PRE-COOLING COIL',1,5],['3-2. RE-COOLING COIL',1,5],['3-3. HEATING COIL',1,5],['3-4. HUMIDIFICATION',1,5],
+    [`3. ${R.oaco?'OAC':'AHU'} CALCULATION & EQUIPMENT SCHEDULE`,0,5],['3-1. PRE-COOLING COIL',1,5],['3-2. RE-COOLING COIL',1,5],['3-3. HEATING COIL',1,5],['3-4. HUMIDIFICATION',1,5],
     ['3-5. AIR FLOW DIAGRAM (공조 풍량 배분)',1,6],['3-6. PSYCHROMETRIC CHART (습공기 선도)',1,7],['3-7. AHU CAPACITY — 전체 / 대당',1,8],['3-8. EQUIPMENT SELECTION',1,9],['3-9. H.V.A.C EQUIPMENT SCHEDULE',1,9],['3-10. COOLING PLANT & SYSTEM (냉방 설비 / 방식)',1,10],
     ...(R.oac?[['4. OAC CALCULATION',0,11],['4-1 ~ 4-4. GIVEN DATA · O.A VOLUME · UNIT DIVISION · COOLING COIL · SELECTION',1,11]]:[]),
   ];
@@ -1988,8 +2063,8 @@ FINAL S.A = MAX(①②③④) + ADD. S/A per room · AHU S.A = Σ rooms</div>
     else s=`BFU ${fmt(b.qty)}대 — C.A ${fmt(x.ca)} CMH 대비 S.A 부족분 ${fmt(x.ca-x.saBfu)} CMH를 BFU로 추가 순환`;
     return `<br>* ${nm}${s}`; }).join('')}</p>
   <h3>2-6. AHU SUMMARY</h3>
-  <table class="rt"><tr><th>AHU</th><th>Q'TY</th><th>ROOMS</th><th>ROOM COOLING<br>(kcal/h)</th><th>ROOM HEATING<br>(kcal/h)</th><th>S.A<br>(CMH)</th><th>R.A<br>(CMH)</th><th>O.A<br>(CMH)</th><th>O.A RATIO</th></tr>
-   <tr>${td(S.ahuTag,0,'c')}${td(n)}${td(RR.length)}${td(R.per.rsh)}${td(R.per.heat)}${td(R.per.sa)}${td(R.per.ra)}${td(R.per.oa)}${td(fmt(R.per.oaRatio*100,1)+' %')}</tr></table>
+  <table class="rt"><tr><th>AHU</th><th>Q'TY</th><th>ROOMS</th><th>ROOM COOLING<br>(kcal/h)</th><th>ROOM HEATING<br>(kcal/h)</th><th>S.A<br>(CMH)</th>${noRA()?'':'<th>R.A<br>(CMH)</th>'}<th>O.A<br>(CMH)</th><th>O.A RATIO</th></tr>
+   <tr>${td(S.ahuTag,0,'c')}${td(n)}${td(RR.length)}${td(R.per.rsh)}${td(R.per.heat)}${td(R.per.sa)}${noRA()?'':td(R.per.ra)}${td(R.per.oa)}${td(fmt(R.per.oaRatio*100,1)+' %')}</tr></table>
   <p class="note">* 대당 값 = 룸 합계 ÷ AHU 대수 · 사내 기준 공조기 1대 S.A 최대 ${fmt(AHU_MAX_SA)} CMH (권장 ${Math.ceil(a2.saFinal/AHU_MAX_SA)}대 이상, 현재 대당 ${fmt(A.sa)} CMH)</p>`;
   pages.push(p3b);
 
@@ -1997,8 +2072,8 @@ FINAL S.A = MAX(①②③④) + ADD. S/A per room · AHU S.A = Σ rooms</div>
   // p4: AHU coil calc
   const sp = (x,d)=>fmt(x,d);
   const p4 = `
-  <h2>3. AHU CALCULATION &amp; EQUIPMENT SCHEDULE</h2>
-  <p class="note">${esc(S.ahuTag)} — 1대 기준 (${n}대 중)${a.oacMode?` · <b>OAC + AHU</b>: 하절기 외기(O.A)는 ${esc(S.oac.tag)} 토출 공기 (${fmt(a.Sin.db,1)}℃ / ${fmt(a.Sin.rh,0)}% / h ${fmt(a.Sin.h,2)} kcal/kg), 동절기 가열·가습은 외기 원 조건 적용`:''}</p>
+  <h2>3. ${R.oaco?'OAC':'AHU'} CALCULATION &amp; EQUIPMENT SCHEDULE</h2>
+  <p class="note">${esc(S.ahuTag)} — 1대 기준 (${n}대 중)${a.oacMode?` · <b>OAC + AHU</b>: 하절기 외기(O.A)는 ${esc(S.oac.tag)} 토출 공기 (${fmt(a.Sin.db,1)}℃ / ${fmt(a.Sin.rh,0)}% / h ${fmt(a.Sin.h,2)} kcal/kg), 동절기 가열·가습은 외기 원 조건 적용`:''}${R.oaco?` · <b>OAC 단독 공급</b>: 외조기가 룸 부족 외기를 직접 급기 — 급기량 = 외기량 O.A (100% 외기 · 리턴 없음) · 난방 ${R.oaco.areaHeat?'= 외기 가열 + 면적 난방부하':'= 추가 외기 가열만 (면적 난방부하 미적용)'}`:''}</p>
   <div class="lbl">* COOLING COIL ARRANGEMENT (company standard)</div>
   <div class="eq">Q / L × 1000 = ${sp(A.coolKw,1)} kW ÷ ${sp(A.sa)} CMH × 1000 = <b>${sp(A.coilIdx,2)}</b> ${A.twoCoil?'&gt; 19 → PRE-COOLING COIL + RE-COOLING COIL':'≤ 19 → 1 COOLING COIL (Pre + Re 합산)'}
 (Q = TOTAL COOLING ${sp(A.cool)} kcal/h ÷ 860 · &gt; 19 : Pre + Re cooling coil 필수 · ≤ 19 : cooling coil 1개)</div>
@@ -2008,7 +2083,7 @@ FINAL S.A = MAX(①②③④) + ADD. S/A per room · AHU S.A = Σ rooms</div>
   <div class="lbl">* REQ'D DEHUMIDIFIED AIR Q'TY</div>
   <div class="eq">Q = ${sp(A.rsh+A.rlh)} kcal/h ÷ (0.29 × (${rdb} − ${fmt(a.DP.db,2)})℃) = ${sp(A.saReq)} CMH  →  적용 <b>${sp(A.sa)} CMH</b></div>
   <div class="lbl">* ENT. AIR ENTHALPY (E.E)</div>
-  <div class="eq">E.E = (${sp(A.ra)} CMH × ${sp(a.RM.h,3)} + ${sp(A.oa)} CMH × ${sp(a.Sin.h,3)}) ÷ ${sp(A.sa)} CMH = ${sp(A.ee,3)} kcal/kg${a.oacMode?`   (O.A = ${esc(S.oac.tag)} SUPPLY ${fmt(a.Sin.db,1)}℃ / ${fmt(a.Sin.rh,0)}%)`:''}</div>
+  <div class="eq">${noRA()?`E.E = 외기 엔탈피 (O.A 100%) = ${sp(A.ee,3)} kcal/kg`:`E.E = (${sp(A.ra)} CMH × ${sp(a.RM.h,3)} + ${sp(A.oa)} CMH × ${sp(a.Sin.h,3)}) ÷ ${sp(A.sa)} CMH = ${sp(A.ee,3)} kcal/kg`}${a.oacMode?`   (O.A = ${esc(S.oac.tag)} SUPPLY ${fmt(a.Sin.db,1)}℃ / ${fmt(a.Sin.rh,0)}%)`:''}</div>
   <div class="lbl">* LVG. AIR ENTHALPY (L.E) / MID POINT</div>
   <div class="eq">L.E = ${sp(A.le,3)} kcal/kg (Dew point ${fmt(a.DP.db,1)}℃)      MID = (E.E + L.E) ÷ 2 = ${sp(A.mid,3)} kcal/kg</div>
   <div class="lbl">* REQ'D COOLING COIL CAP.</div>
@@ -2022,35 +2097,39 @@ ${sp(A.reRaw)} kcal/h × ${S.coolSF} (S.F) = <b>${sp(A.re)} kcal/h</b>   (CHW ${
 
   <h3>3-3. HEATING COIL${A.heatOff?' — NOT USED (미사용)':''}</h3>
   ${A.heatOff?'<p class="note"><b>HEATING COIL NOT USED</b> — 히팅 미사용으로 계산에서 제외 (용량 0). 하절기 재열 없음: 급기 온도 = 코일 출구 온도.</p>':`<div class="lbl">* 동절기 난방 — WINTER HEATING  (HEATING LOAD ${sp(A.heatLoad)} kcal/h)</div>
-  <div class="eq">E.T = (${sp(A.ra)} × ${rdb}℃ + ${sp(A.oa)} × ${a.W.db}℃) ÷ ${sp(A.sa)} = ${sp(A.et,2)} ℃
+  <div class="eq">${noRA()?`E.T = 동절기 외기 온도 (O.A 100%) = ${sp(A.et,2)} ℃`:`E.T = (${sp(A.ra)} × ${rdb}℃ + ${sp(A.oa)} × ${a.W.db}℃) ÷ ${sp(A.sa)} = ${sp(A.et,2)} ℃`}
 L.T = ${rdb}℃ + ${sp(A.heatLoad)} ÷ (0.29 × ${sp(A.sa)}) = ${sp(A.lt,2)} ℃
-${sp(A.sa)} CMH × 0.29 × (${sp(A.lt,2)} − ${sp(A.et,2)}) = ${sp(A.heatRaw)} kcal/h × ${S.heatSF} = <b>${sp(A.heatCap)} kcal/h</b></div>
+${sp(A.sa)} CMH × 0.29 × (${sp(A.lt,2)} − ${sp(A.et,2)}) = ${sp(A.heatRaw)} kcal/h × ${S.heatSF} = <b>${sp(A.heatCap)} kcal/h</b></div>${R.oaco?(()=>{ const X=R.oaco, p0=X.per.oa, p1=X.per.area;
+    return `<div class="lbl">* OAC 단독 — 난방 용량 비교 (면적 난방부하 ${sp(X.heatArea)} kcal/h = ${esc(X.heatUnitTxt)})</div>
+  <div class="eq">① 외기 난방만 : L.T = ${rdb}℃ + 0 ÷ (0.29 × ${sp(p0.sa)}) = ${sp(p0.lt,2)} ℃ → ${sp(p0.sa)} × 0.29 × (${sp(p0.lt,2)} − ${sp(p0.et,2)}) × ${S.heatSF} = ${X.areaHeat?'':'<b>'}${sp(p0.heatCap)} kcal/h${X.areaHeat?'':'</b>'}  (선정 ${sp(p0.heatSel)} kcal/h · ${sp(p0.heatKw,1)} kW)
+② 외기 + 면적 : L.T = ${rdb}℃ + ${sp(p1.heatLoad)} ÷ (0.29 × ${sp(p1.sa)}) = ${sp(p1.lt,2)} ℃ → ${sp(p1.sa)} × 0.29 × (${sp(p1.lt,2)} − ${sp(p1.et,2)}) × ${S.heatSF} = ${X.areaHeat?'<b>':''}${sp(p1.heatCap)} kcal/h${X.areaHeat?'</b>':''}  (선정 ${sp(p1.heatSel)} kcal/h · ${sp(p1.heatKw,1)} kW)
+→ 적용: <b>${X.areaHeat?'② 외기 + 면적 난방부하':'① 외기 난방만'}</b>   (차이 ${sp(p1.heatSel-p0.heatSel)} kcal/h / 대)</div>`; })():''}
   <div class="lbl">* 하절기 난방 — SUMMER RE-HEATING (after dehumidification)</div>
-  <div class="eq">S.A Temp = ${rdb} − (${sp(L.total)} − ${sp(L.proc)}) ÷ ${n} ÷ (0.29 × ${sp(A.sa)}) = ${sp(A.tsup,2)} ℃
+  <div class="eq">S.A Temp = ${rdb} − (${sp(L.total)} − ${sp(L.proc)}) ÷ ${n} ÷ (0.29 × ${sp(A.sa)}) = ${A.tsupRaw<A.tsup?`${sp(A.tsupRaw,2)} ℃ &lt; 노점 ${fmt(a.DP.db,2)} ℃ → 재열 불필요 (실 부하 일부는 별도 장비 처리)`:`${sp(A.tsup,2)} ℃`}
 ${sp(A.sa)} CMH × 0.29 × (${sp(A.tsup,2)} − ${fmt(a.DP.db,2)}) = ${sp(A.reheatRaw)} kcal/h × ${S.heatSF} = <b>${sp(A.reheat)} kcal/h</b></div>
   <div class="eq">동절기 난방 ${sp(A.heatCap)} kcal/h (${sp(A.heatWKw,1)} kW) · 하절기 난방 ${sp(A.reheat)} kcal/h (${sp(A.heatSKw,1)} kW)
 → ${A.heatHP?'HEATER 선정 = 하절기 RE-HEATING':'HEATER 선정 MAX'} = <b>${sp(A.heatSel)} kcal/h</b> (${sp(A.heatKw,1)} kW)</div>
   <p class="note">${A.heatHP?`<b>난방용량 선정 기준 — 공냉식 (DX HEAT PUMP)</b> · 당사 표준 실외기는 DX HEAT PUMP 타입으로, 겨울철에는 냉/난방 스위칭되어 실외기로 난방합니다. 따라서 히팅 코일은 하절기 제습 후 RE-HEATING 용량만 적용합니다. DX HEAT PUMP 실외기의 히팅 능력은 냉각용량보다 조금 높게 선정되므로, 동절기 난방 ${sp(A.heatCap)} kcal/h는 실외기(냉방 ${sp(A.cool)} kcal/h 기준)로 처리합니다.${A.hpShort?' <b>※ 동절기 난방이 냉방용량보다 커서 실외기 히팅 능력 확인 필요.</b>':''}`:`<b>난방용량 선정 기준 — 수냉식 (HEAT PUMP 미사용)</b> · 실외기 난방이 없으므로 동절기 HEATING과 하절기 RE-HEATING을 모두 계산하여 큰 값을 히팅 코일 용량으로 적용합니다.`}</p>`}
 
   <h3>3-4. HUMIDIFICATION${A.humOff?' — NOT USED (미사용)':''}</h3>
-  ${A.humOff?'<p class="note"><b>HUMIDIFIER NOT USED</b> — 가습 미사용으로 계산에서 제외 (용량 0).</p>':`<div class="eq">E.H = (${sp(A.ra)} × ${sp(a.RM.ah,6)} + ${sp(A.oa)} × ${sp(a.W.ah,6)}) ÷ ${sp(A.sa)} = ${sp(A.eh,6)} kg/kg'
+  ${A.humOff?'<p class="note"><b>HUMIDIFIER NOT USED</b> — 가습 미사용으로 계산에서 제외 (용량 0).</p>':`<div class="eq">${noRA()?`E.H = 동절기 외기 절대습도 (O.A 100%) = ${sp(A.eh,6)} kg/kg'`:`E.H = (${sp(A.ra)} × ${sp(a.RM.ah,6)} + ${sp(A.oa)} × ${sp(a.W.ah,6)}) ÷ ${sp(A.sa)} = ${sp(A.eh,6)} kg/kg'`}
 L.H = ${sp(A.lh,6)} kg/kg'
 ${sp(A.sa)} CMH × 1.2 × (${sp(A.lh,6)} − ${sp(A.eh,6)}) = ${sp(A.humRaw,1)} kg/h × ${S.humSF} = <b>${sp(A.hum)} kg/h</b></div>`}`;
   pages.push(p4);
   { const B=R.ahuAll, ea=Math.min(B.oa,oa.ea);
   pages.push(`<h3>3-5. AIR FLOW DIAGRAM (공조 풍량 배분)</h3>
-  <p class="note">실 전체 기준${n>1?` (${esc(S.ahuTag)} × ${n}대, 1대당 값은 참조)`:''} · 외기(O.A)와 환기(R.A)가 혼합되어 코일·히터·가습기를 거쳐 급기(S.A)로 실내에 공급되고, 일부는 배기(E.A)·가압 누기(P.A)로 배출됩니다.</p>
+  <p class="note">실 전체 기준${n>1?` (${esc(S.ahuTag)} × ${n}대, 1대당 값은 참조)`:''} · ${noRA()?'외기(O.A) 100%가 리턴 없이':'외기(O.A)와 환기(R.A)가 혼합되어'} 코일·히터·가습기를 거쳐 급기(S.A)로 실내에 공급되고, 일부는 배기(E.A)·가압 누기(P.A)로 배출됩니다.</p>
   <div style="margin:6px 0 8px">${airflowSVG(true)}</div>
   <table class="rt"><tr><th style="width:18%">ITEM</th><th>BASIS</th><th style="width:17%">TOTAL (실 전체)</th>${n>1?`<th style="width:17%">PER UNIT (1대 · 참조)</th>`:''}<th style="width:8%">UNIT</th></tr>
    <tr>${td('O.A (Outside air)',0,'')}${td('MAX(EA+PA, F.A) → ROUNDUP 1,000 (2-2 참조)',0,'')}${td(B.oa)}${n>1?td(A.oa):''}${td('CMH',0,'c')}</tr>
-   <tr>${td('R.A (Return air)',0,'')}${td('S.A − O.A',0,'')}${td(B.ra)}${n>1?td(A.ra):''}${td('CMH',0,'c')}</tr>
+   ${noRA()?'':`<tr>${td('R.A (Return air)',0,'')}${td('S.A − O.A',0,'')}${td(B.ra)}${n>1?td(A.ra):''}${td('CMH',0,'c')}</tr>`}
    <tr class="tot"><td>S.A (Supply air)</td><td>FINAL S.A → ROUNDUP 1,000 (2-5 참조) · O.A 비율 ${sp(B.oa/B.sa*100,1)}%</td><td class="n hl">${sp(B.sa)}</td>${n>1?`<td class="n">${sp(A.sa)}</td>`:''}<td class="c">CMH</td></tr>
    <tr>${td('E.A / P.A',0,'')}${td('E.A = 일반+공정 배기 · P.A = O.A − E.A (가압·누기)',0,'')}${td(`${fmt(ea)} / ${fmt(B.oa-ea)}`)}${n>1?td('-',0,'c'):''}${td('CMH',0,'c')}</tr>
    <tr>${td(A.twoCoil?'COOLING (PRE / RE)':'COOLING (1 COIL)',0,'')}${td(A.twoCoil?'Q/L × 1000 > 19 → Pre + Re cooling coil':'Q/L × 1000 ≤ 19 → 1 cooling coil',0,'')}${td(A.twoCoil?`${fmt(B.pre)} / ${fmt(B.re)}`:fmt(B.cool))}${n>1?td(A.twoCoil?`${fmt(A.pre)} / ${fmt(A.re)}`:fmt(A.cool)):''}${td('kcal/h',0,'c')}</tr>
    <tr>${td('HEATING / HUMID.',0,'')}${td(A.heatHP?`하절기 재열 (공냉식 DX HEAT PUMP) · 가습`:`MAX(동절기, 하절기 재열) · 가습`,0,'')}${td(`${fmt(B.heatSel)} / ${fmt(B.hum)}`)}${n>1?td(`${fmt(A.heatSel)} / ${fmt(A.hum)}`):''}${td('kcal/h / kg/h',0,'c')}</tr></table>
   <p class="note">상태점 번호(S1~S4 하절기 / W1~W4 동절기 / R 실내)는 다음 페이지 습공기 선도의 번호와 같습니다 (공조기 1대 기준).</p>`); }
   pages.push(`<h3>3-6. PSYCHROMETRIC CHART (습공기 선도)</h3>
-  <p class="note">${esc(S.ahuTag)} 1대 기준 · S.A ${sp(A.sa)} CMH (O.A ${sp(A.oa)} / R.A ${sp(A.ra)}) · Site pressure ${DESIGN_CONDITIONS.pressureLabel}</p>
+  <p class="note">${esc(S.ahuTag)} 1대 기준 · S.A ${sp(A.sa)} CMH (${noRA()?'O.A 100%':`O.A ${sp(A.oa)} / R.A ${sp(A.ra)}`}) · Site pressure ${DESIGN_CONDITIONS.pressureLabel}</p>
   <div style="margin:4px 0 6px">${psychroSVG(true)}</div>
   ${psychroTable('rt')}
   <p class="note">하절기: S1 외기 + R 환기 → S2 혼합 → (Pre / Re Cooling) → S3 코일 출구 → (재열) → S4 급기 → R 실내 · 동절기: W1 외기 + R 환기 → W2 혼합 → (가열) → W3 → (가습) → W4 급기 → R 실내</p>`);
@@ -2101,7 +2180,7 @@ ${sp(A.sa)} CMH × 1.2 × (${sp(A.lh,6)} − ${sp(A.eh,6)}) = ${sp(A.humRaw,1)} 
     const coils = A.twoCoil ? `<div class="sc-coils">${coilBox('PRE COOLING COIL', A.pre)}${coilBox('RE COOLING COIL', A.re)}</div>` : '';
     return card('SUPPLY AIR','S.A','#4a5aa8','CMH',A.sa,`${fmt(A.sa/60)} CMM`,T.sa,`${fmt(T.sa/60)} CMM`)
       + card('OUTSIDE AIR','O.A','#5c9440','CMH',A.oa,`${fmt(A.oa/60)} CMM · S.A × ${fmt(A.sa?A.oa/A.sa*100:0,1)} %`,T.oa,`${fmt(T.oa/60)} CMM`)
-      + card('RETURN AIR','R.A','#6e7f91','CMH',A.ra,`${fmt(A.ra/60)} CMM`,T.ra,`${fmt(T.ra/60)} CMM`)
+      + (noRA()?'':card('RETURN AIR','R.A','#6e7f91','CMH',A.ra,`${fmt(A.ra/60)} CMM`,T.ra,`${fmt(T.ra/60)} CMM`))
       + card('COOLING',A.twoCoil?'2 COIL (PRE + RE)':'1 COIL','#1d6fb8','kcal/h',A.cool,cvC(A.cool),T.cool,cvC(T.cool),false,coils)
       + card('HEATING',heatSelS?'하절기 재열':'동절기 난방','#e0602a','kcal/h',heatSelA,`${fmt(heatSelA/860,1)} kW`,heatSelT,`${fmt(heatSelT/860,1)} kW`,A.heatOff)
       + card('HUMIDIFICATION',esc(S.humType||''),'#2a9d8f','kg/h',A.hum,`${fmt(A.hum*HUM_KW_PER_KGH,1)} kW`,T.hum,`${fmt(T.hum*HUM_KW_PER_KGH,1)} kW`,A.humOff);
@@ -2117,7 +2196,7 @@ ${sp(A.sa)} CMH × 1.2 × (${sp(A.lh,6)} − ${sp(A.eh,6)}) = ${sp(A.humRaw,1)} 
   <table class="rt"><tr><th style="width:26%">ITEM</th><th>SPECIFICATION (1대 기준)</th><th style="width:28%">REMARKS</th></tr>
    <tr>${td('SUPPLY AIR VOLUME',0,'')}${td(`${sp(A.sa)} CMH (${sp(A.sa/60)} CMM)`,0,'')}${td('',0,'')}</tr>
    <tr>${td('OUTSIDE AIR VOLUME',0,'')}${td(`${sp(A.oa)} CMH (${sp(A.oa/60)} CMM)`,0,'')}${td('',0,'')}</tr>
-   <tr>${td('RETURN AIR VOLUME',0,'')}${td(`${sp(A.ra)} CMH (${sp(A.ra/60)} CMM)`,0,'')}${td('S.A − O.A',0,'')}</tr>
+   ${noRA()?'':`<tr>${td('RETURN AIR VOLUME',0,'')}${td(`${sp(A.ra)} CMH (${sp(A.ra/60)} CMM)`,0,'')}${td('S.A − O.A',0,'')}</tr>`}
    ${A.twoCoil?`   <tr>${td('PRE COOLING CAP.',0,'')}${td(`${sp(A.pre)} kcal/h (${cvr(A.pre)}${isCHW()?`, ${sp(A.preLpm)} LPM`:''})`,0,'')}${td(isCHW()?`${S.cwSupply}~${S.cwSupply+S.cwDT}℃ Chilled Water`:'Air cooled DX',0,'')}</tr>
    <tr>${td('RE COOLING CAP.',0,'')}${td(`${sp(A.re)} kcal/h (${cvr(A.re)}${isCHW()?`, ${sp(A.reLpm)} LPM`:''})`,0,'')}${td(isCHW()?`${S.cwSupply}~${S.cwSupply+S.cwDT}℃ Chilled Water`:'Air cooled DX',0,'')}</tr>`:`<tr>${td('COOLING CAP. (1 COIL)',0,'')}${td(`${sp(A.cool)} kcal/h (${cvr(A.cool)}${isCHW()?`, ${sp(A.preLpm+A.reLpm)} LPM`:''})`,0,'')}${td(isCHW()?`${S.cwSupply}~${S.cwSupply+S.cwDT}℃ Chilled Water`:'Air cooled DX',0,'')}</tr>`}
    ${A.heatOff?`<tr>${td('HEATING CAP. (WINTER)',0,'')}${td('NOT USED (미사용)',0,'')}${td(`${S.heatSource} · 동절기 난방`,0,'')}</tr>
