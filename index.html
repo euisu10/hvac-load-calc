@@ -945,6 +945,7 @@ const PHRASES = {"BFU·HFB 수량 계산 반영": ["Include in BFU·HFB qty", "T
   '외조기(OAC)가 룸 부족 외기를 직접 급기 (100% 외기)': ['OAC supplies the room make-up air directly (100% O.A)','OAC cấp trực tiếp gió tươi bổ sung cho phòng (100% O.A)'],
   '외기 난방만': ['O.A heating only','Chỉ sưởi gió tươi'],
   '면적 난방부하 반영': ['Include area heating load','Tính tải sưởi theo diện tích'],
+  '외기 가열 · 실 면적 난방부하 비교 → 큰 값 적용': ['O.A heating vs room area heating load → larger applied','Gia nhiệt gió tươi vs tải sưởi theo diện tích → lấy giá trị lớn'],
   '면적 난방부하': ['area heating load','tải sưởi theo diện tích'],
   'OAC 급기량': ['OAC supply air','Lưu lượng cấp OAC'],
   '실 S.A 선정': ['Room S.A selection','Chọn S.A phòng'],
@@ -1311,7 +1312,7 @@ function sysBarHTML(){
     ${oacoOn()?`<div class="sb-opts">
       <div class="sb-opt"><span class="sb-l">난방 용량</span><div class="seg" role="group" aria-label="OAC 난방 용량 산정">
         <button type="button" data-oacoheat="0" aria-pressed="${S.oacoAreaHeat!==true}"><b>외기 난방만</b><small>공급 외기를 실내온도까지 가열 (면적 난방부하 0)</small></button>
-        <button type="button" data-oacoheat="1" aria-pressed="${S.oacoAreaHeat===true}"><b>면적 난방부하 반영</b><small>외기 가열 + 실 면적 난방부하 (엑셀 OAC 시트 방식)</small></button></div></div>
+        <button type="button" data-oacoheat="1" aria-pressed="${S.oacoAreaHeat===true}"><b>면적 난방부하 반영</b><small>외기 가열 · 실 면적 난방부하 비교 → 큰 값 적용</small></button></div></div>
       <p class="u sb-note">OAC 급기량 = 외기량 O.A (100% 외기 · 리턴 없음) · 두 난방 방식의 결과는 오른쪽 "OAC 단독 · 난방 용량 비교"에서 함께 확인됩니다 · 선택한 방식이 최종 용량·보고서에 적용</p></div>`:''}</div>`;
 }
 function oacHTML(){
