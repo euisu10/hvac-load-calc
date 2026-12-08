@@ -576,12 +576,6 @@ function ahuCalc({ I, L, RM, DP, S, W, saFinal, oa, areaHeat }, n) {
   A.lt = RM.db + A.heatLoad / 0.29 / A.sa;
   A.heatRaw = XL.roundup(A.sa * 0.29 * (A.lt - A.et), 0);
   A.heatCap = XL.roundup(A.heatRaw * I.heatSF, -2);
-  // OAC 단독: ① 외기 가열 용량 vs ② 면적 기준 실 난방부하(면적 × 난방 원단위) × S.F → 큰 값 적용 (합산하지 않음)
-  A.heatOA = A.heatCap; A.areaCmp = areaHeat != null;
-  if (A.areaCmp) {
-    A.heatAreaLoad = areaHeat / n; A.heatArea = XL.roundup(A.heatAreaLoad * I.heatSF, -2);
-    A.heatWGov = A.heatArea > A.heatOA ? 'area' : 'oa'; A.heatCap = Math.max(A.heatOA, A.heatArea);
-  }
   // heating — summer re-heat after dehumidification (하절기 난방)
   A.tsup = RM.db - (L.total - L.proc) / n / (0.29 * A.sa);
   // OAC 단독: 실 부하를 외기 급기로 다 처리하지 못하면 급기온도 < 노점 → 재열 불필요 (0)
@@ -863,16 +857,16 @@ function calculate(I0) {
   }
   R.air.Sin = Sin; R.air.oacMode = oacMode;
   // ---- OAC 단독 공급 (company Excel OAC sheet): 100% 외기 처리 — 난방은 기본 "외기 가열만" (면적 난방부하 0),
-  //      옵션 선택 시 ① 외기 가열 vs ② 면적 기준 실 난방부하 중 큰 값 적용 — 두 경우를 모두 계산해 비교
+  //      옵션 선택 시 면적 난방부하를 L.T 식에 반영 — 두 경우를 모두 계산해 비교 · 최종 = MAX(동절기 난방, 하절기 재열(R.S.H 기준))
   const oacoMode = I.sysMode === 'oaco', areaHeat = oacoMode && I.oacoAreaHeat === true;
   R.air.oacoMode = oacoMode;
-  // OAC 단독: 외기 가열은 실내온도까지(L.T 식의 난방부하 0) — 면적 난방부하는 별도 산정해 큰 값 비교
-  const Lc = oacoMode ? { ...L, heat: 0 } : L;
-  const ctx = { I, L: Lc, RM, DP, S: Sin, W, saFinal, oa, areaHeat: areaHeat ? L.heat : null };
+  // OAC 단독 (엑셀 OAC 시트): ① 외기 난방만 = L.T 식 난방부하 0 / ② 면적 난방부하 반영 = L.T = 실내 + 면적 난방부하 ÷ (0.29 × S.A)
+  const Lc = oacoMode && !areaHeat ? { ...L, heat: 0 } : L;
+  const ctx = { I, L: Lc, RM, DP, S: Sin, W, saFinal, oa };
   R.ahuAll = ahuCalc(ctx, 1);
   R.ahu = ahuCalc(ctx, n);
   if (oacoMode) {
-    const c0 = { ...ctx, areaHeat: null }, c1 = { ...ctx, areaHeat: L.heat };
+    const c0 = { ...ctx, L: { ...L, heat: 0 } }, c1 = { ...ctx, L };
     R.oaco = { areaHeat, basis: 'oa', heatArea: L.heat, heatUnitTxt: RR.length === 1 ? `${fmtN(R.room.area)} m² × ${fmtN(RR[0].U.heat)} kcal/h·m²` : '룸별 면적 × 난방 원단위 합계',
       per: { oa: ahuCalc(c0, n), area: ahuCalc(c1, n) }, all: { oa: ahuCalc(c0, 1), area: ahuCalc(c1, 1) } };
   } else R.oaco = null;
@@ -950,9 +944,7 @@ const PHRASES = {"BFU·HFB 수량 계산 반영": ["Include in BFU·HFB qty", "T
   '단독 공급': ['only supply','cấp độc lập'],
   '외조기(OAC)가 룸 부족 외기를 직접 급기 (100% 외기)': ['OAC supplies the room make-up air directly (100% O.A)','OAC cấp trực tiếp gió tươi bổ sung cho phòng (100% O.A)'],
   '외기 난방만': ['O.A heating only','Chỉ sưởi gió tươi'],
-  '공급 외기를 실내온도까지 가열하는 용량': ['Heating supply O.A up to room temperature','Gia nhiệt gió tươi cấp đến nhiệt độ phòng'],
-  '외기 · 면적 난방부하 비교': ['O.A vs area heating load','So sánh gió tươi · tải sưởi theo diện tích'],
-  '외기 가열 vs 면적 기준 실 난방부하 → 큰 값 적용': ['O.A heating vs area-based room heating load → larger applied','Gia nhiệt gió tươi vs tải sưởi theo diện tích → lấy giá trị lớn'],
+  '면적 난방부하 반영': ['Include area heating load','Tính tải sưởi theo diện tích'],
   '면적 난방부하': ['area heating load','tải sưởi theo diện tích'],
   'OAC 급기량': ['OAC supply air','Lưu lượng cấp OAC'],
   '실 S.A 선정': ['Room S.A selection','Chọn S.A phòng'],
@@ -1282,7 +1274,7 @@ document.addEventListener('click', e=>{
       if(S.sysMode==='oaco' && prev!=='oaco' && /^AHU/i.test(S.ahuTag||'')) S.ahuTag=S.ahuTag.replace(/^AHU/i,'OAC');
       if(S.sysMode!=='oaco' && prev==='oaco' && /^OAC/i.test(S.ahuTag||'')) S.ahuTag=S.ahuTag.replace(/^OAC/i,'AHU');
       rebuild(); toast(S.sysMode==='oac'?'OAC + AHU 방식: AHU 외기 = OAC 토출 공기로 계산합니다. "OAC 외조기" 탭에서 설정하세요.':S.sysMode==='oaco'?'OAC 단독 공급: 외조기가 룸 부족 외기를 직접 급기합니다. 난방 용량 산정 방식을 선택하세요.':'AHU 단독 방식: AHU가 외기를 직접 도입합니다.'); return; } }
-  { const hb=t.closest&&t.closest('[data-oacoheat]'); if(hb){ S.oacoAreaHeat=hb.dataset.oacoheat==='1'; rebuild(); toast(S.oacoAreaHeat?'OAC 난방: 외기 가열 용량과 면적 기준 실 난방부하를 비교해 큰 값을 적용합니다.':'OAC 난방: 공급 외기 가열 용량만 적용합니다 (면적 난방부하 미적용).'); return; } }
+  { const hb=t.closest&&t.closest('[data-oacoheat]'); if(hb){ S.oacoAreaHeat=hb.dataset.oacoheat==='1'; rebuild(); toast(S.oacoAreaHeat?'OAC 난방: 면적 난방부하를 반영해 동절기 난방을 계산합니다 (하절기 재열과 비교해 큰 값 적용).':'OAC 난방: 공급 외기 가열만 동절기 난방으로 계산합니다 (하절기 재열과 비교해 큰 값 적용).'); return; } }
   { const gb=t.closest&&t.closest('[data-goto]'); if(gb){ show(gb.dataset.goto); return; } }
   if(t.id==='addOacAhu'){ S.oac.ahus=(S.oac.ahus||[]).concat([{tag:'AHU-'+(102+(S.oac.ahus||[]).length),qty:1,oa:0,src:'manual'}]); rebuild(); return; }
   if(t.id==='addOacFile'){ const f=$('oacFile'); f.value=''; f.click(); return; }
@@ -1318,8 +1310,8 @@ function sysBarHTML(){
     ${oacOn()?`<button class="btn" data-goto="oac">OAC 외조기 탭 →</button>`:''}
     ${oacoOn()?`<div class="sb-opts">
       <div class="sb-opt"><span class="sb-l">난방 용량</span><div class="seg" role="group" aria-label="OAC 난방 용량 산정">
-        <button type="button" data-oacoheat="0" aria-pressed="${S.oacoAreaHeat!==true}"><b>외기 난방만</b><small>공급 외기를 실내온도까지 가열하는 용량</small></button>
-        <button type="button" data-oacoheat="1" aria-pressed="${S.oacoAreaHeat===true}"><b>외기 · 면적 난방부하 비교</b><small>외기 가열 vs 면적 기준 실 난방부하 → 큰 값 적용</small></button></div></div>
+        <button type="button" data-oacoheat="0" aria-pressed="${S.oacoAreaHeat!==true}"><b>외기 난방만</b><small>공급 외기를 실내온도까지 가열 (면적 난방부하 0)</small></button>
+        <button type="button" data-oacoheat="1" aria-pressed="${S.oacoAreaHeat===true}"><b>면적 난방부하 반영</b><small>외기 가열 + 실 면적 난방부하 (엑셀 OAC 시트 방식)</small></button></div></div>
       <p class="u sb-note">OAC 급기량 = 외기량 O.A (100% 외기 · 리턴 없음) · 두 난방 방식의 결과는 오른쪽 "OAC 단독 · 난방 용량 비교"에서 함께 확인됩니다 · 선택한 방식이 최종 용량·보고서에 적용</p></div>`:''}</div>`;
 }
 function oacHTML(){
@@ -1538,25 +1530,26 @@ function capList(A, withExtra){
 }
 // OAC 단독 공급 — 난방 용량 2가지 비교 (외기 가열만 vs 외기 + 면적 난방부하), 대당 기준
 function oacoCmpHTML(){
-  const X=R.oaco, a=X.per.oa, b=X.per.area, T=R.tot, on=X.areaHeat?1:0, rdb=R.air.RM.db, W=R.air.W;
+  const X=R.oaco, a=X.per.oa, b=X.per.area, T=R.tot, on=X.areaHeat?1:0, rdb=R.air.RM.db, L=R.load, rsh=(L.total-L.proc)/T.n;
   const cell=(v,i)=>`<td class="${i===on?'on':''}">${v}</td>`;
   const row=(l,v0,v1)=>`<tr><td>${l}</td>${cell(v0,0)}${cell(v1,1)}</tr>`;
-  const gov=b.heatWGov==='area'?'②':'①';
+  const gw=x=>x.heatHP?'하절기':(x.heatCap>=x.reheat?'동절기':'하절기');
   return `<h2>OAC 단독 · 난방 용량 비교 <span class="pill">${esc(S.ahuTag)} × ${T.n}대</span></h2>
     <div class="list" style="padding-bottom:4px">
       <div><span>OAC 급기량 (대당) · O.A 100%</span><b>${fmt(a.sa)} CMH<small>= 외기량 O.A</small></b></div>
-      <div><span>실 난방부하 (면적·전체)</span><b>${fmt(X.heatArea)} kcal/h<small>${esc(X.heatUnitTxt)}</small></b></div></div>
+      <div><span>면적 난방부하 (전체)</span><b>${fmt(X.heatArea)} kcal/h<small>${esc(X.heatUnitTxt)}</small></b></div>
+      <div><span>R.S.H (대당 · 공정부하 제외)</span><b>${fmt(rsh)} kcal/h<small>하절기 재열 기준</small></b></div></div>
     ${a.heatOff?'<div class="empty" style="padding:10px 14px">히팅(H/C) 미사용 — 난방 용량 0</div>':`<div style="padding:0 14px 10px"><table class="oacocmp">
-      <tr><th>대당 기준</th><th class="${on===0?'on':''}">외기 난방만</th><th class="${on===1?'on':''}">외기 · 면적 비교</th></tr>
-      ${row(`① 외기 가열 (${fmt(W.db,1)}→${rdb}℃) × ${S.heatSF}`,fmt(a.heatOA),fmt(b.heatOA))}
-      ${row(`② 면적 실 난방부하 × ${S.heatSF}`,'<span style="color:var(--muted)">미적용</span>',fmt(b.heatArea))}
-      ${row('동절기 난방 적용',`${fmt(a.heatCap)}<small style="display:block;font-weight:400">①</small>`,`${fmt(b.heatCap)}<small style="display:block;font-weight:400">MAX → ${gov}</small>`)}
-      ${row(`하절기 재열 × ${S.heatSF}`,fmt(a.reheat),fmt(b.reheat))}
-      ${row('선정 난방용량 kcal/h',`<b>${fmt(a.heatSel)}</b>`,`<b>${fmt(b.heatSel)}</b>`)}
+      <tr><th>대당 기준</th><th class="${on===0?'on':''}">외기 난방만</th><th class="${on===1?'on':''}">면적 난방부하 반영</th></tr>
+      ${row('L.T 식 난방부하',fmt(a.heatLoad),fmt(b.heatLoad))}
+      ${row('출구온도 L.T',fmt(a.lt,1)+'℃',fmt(b.lt,1)+'℃')}
+      ${row(`① 동절기 난방 × ${S.heatSF}`,fmt(a.heatCap),fmt(b.heatCap))}
+      ${row(`② 하절기 재열 (R.S.H) × ${S.heatSF}`,fmt(a.reheat),fmt(b.reheat))}
+      ${row(`선정 = ${a.heatHP?'② (DX)':'MAX(①, ②)'}`,`<b>${fmt(a.heatSel)}</b><small style="display:block;font-weight:400">${gw(a)}</small>`,`<b>${fmt(b.heatSel)}</b><small style="display:block;font-weight:400">${gw(b)}</small>`)}
       ${row('선정 난방용량 kW',fmt(a.heatKw,1),fmt(b.heatKw,1))}
       ${row(`합계 (× ${T.n}대)`,fmt(a.heatSel*T.n),fmt(b.heatSel*T.n))}
     </table>
-    <p class="u" style="margin:6px 0 0;font-size:11.5px">① = S.A × 0.29 × (실내 ${rdb}℃ − 외기 ${fmt(W.db,1)}℃) × ${S.heatSF} · ② = 면적 × 난방 원단위 × ${S.heatSF} · 외기·면적 비교 시 ①과 ② 중 <b>큰 값</b> 적용 (합산 아님)${a.heatHP?' · 공냉식 DX: 하절기 재열 기준 선정':' · 최종 = MAX(동절기, 하절기 재열)'} · 현재 적용: <b>${on?'외기 · 면적 비교 (큰 값)':'외기 난방만'}</b></p></div>`}`;
+    <p class="u" style="margin:6px 0 0;font-size:11.5px">L.T = 실내 ${rdb}℃ + L.T 식 난방부하 ÷ (0.29 × S.A) · ① = S.A × 0.29 × (L.T − 외기 ${fmt(R.air.W.db,1)}℃) × ${S.heatSF} · ② = S.A × 0.29 × (급기온도 − 노점) × ${S.heatSF}, 급기온도 = 실내 − R.S.H ÷ (0.29 × S.A) · ${a.heatHP?'공냉식 DX: 하절기 재열 기준':'①과 ② 중 큰 값 적용'} · 현재: <b>${on?'면적 난방부하 반영':'외기 난방만'}</b></p></div>`}`;
 }
 function renderSide(){
   const L=R.load, A=R.ahu, B=R.ahuAll, T=R.tot, a2=R.air2;
@@ -1615,7 +1608,7 @@ function renderSide(){
       <div><span>FAN (BFU)</span><b>${fmt(L.fan)} kcal/h</b></div>
       <div><span>소계</span><b>${fmt(L.sub)} kcal/h</b></div>
       <div style="background:var(--tint);padding-left:6px;padding-right:6px"><span><b style="font-family:var(--f-body);font-weight:700">합계 TOTAL</b> (S.F : ${one?fmt(r0.U.sf)+'%':'룸별'})</span><b style="font-weight:700">${fmt(L.total)} kcal/h</b></div>
-      <div><span>난방부하 (면적 × 원단위)${R.oaco?` <span class="pill${R.oaco.areaHeat?'':' w'}">${R.oaco.areaHeat?'OAC 난방 비교 대상':'OAC 난방 미적용'}</span>`:''}</span><b>${fmt(L.heat)} kcal/h</b></div>
+      <div><span>난방부하 (면적 × 원단위)${R.oaco?` <span class="pill${R.oaco.areaHeat?'':' w'}">${R.oaco.areaHeat?'OAC 난방에 반영':'OAC 난방 미반영'}</span>`:''}</span><b>${fmt(L.heat)} kcal/h</b></div>
       <div><span>순환풍량 C.A ${one?`(실용적 × ${r0.U.ach}회)`:'(룸별 합계)'}</span><b>${fmt(a2.ca)} CMH</b></div>
     </div>
     ${saBox}
@@ -2080,7 +2073,7 @@ FINAL S.A = MAX(①②③④) + ADD. S/A per room · AHU S.A = Σ rooms</div>
   const sp = (x,d)=>fmt(x,d);
   const p4 = `
   <h2>3. ${R.oaco?'OAC':'AHU'} CALCULATION &amp; EQUIPMENT SCHEDULE</h2>
-  <p class="note">${esc(S.ahuTag)} — 1대 기준 (${n}대 중)${a.oacMode?` · <b>OAC + AHU</b>: 하절기 외기(O.A)는 ${esc(S.oac.tag)} 토출 공기 (${fmt(a.Sin.db,1)}℃ / ${fmt(a.Sin.rh,0)}% / h ${fmt(a.Sin.h,2)} kcal/kg), 동절기 가열·가습은 외기 원 조건 적용`:''}${R.oaco?` · <b>OAC 단독 공급</b>: 외조기가 룸 부족 외기를 직접 급기 — 급기량 = 외기량 O.A (100% 외기 · 리턴 없음) · 난방 ${R.oaco.areaHeat?'= MAX(외기 가열, 면적 기준 실 난방부하)':'= 공급 외기 가열만 (면적 난방부하 미적용)'}`:''}</p>
+  <p class="note">${esc(S.ahuTag)} — 1대 기준 (${n}대 중)${a.oacMode?` · <b>OAC + AHU</b>: 하절기 외기(O.A)는 ${esc(S.oac.tag)} 토출 공기 (${fmt(a.Sin.db,1)}℃ / ${fmt(a.Sin.rh,0)}% / h ${fmt(a.Sin.h,2)} kcal/kg), 동절기 가열·가습은 외기 원 조건 적용`:''}${R.oaco?` · <b>OAC 단독 공급</b>: 외조기가 룸 부족 외기를 직접 급기 — 급기량 = 외기량 O.A (100% 외기 · 리턴 없음) · 동절기 난방 ${R.oaco.areaHeat?'= 외기 가열 + 면적 난방부하':'= 공급 외기 가열만 (면적 난방부하 미반영)'} · 최종 = MAX(동절기 난방, 하절기 재열)`:''}</p>
   <div class="lbl">* COOLING COIL ARRANGEMENT (company standard)</div>
   <div class="eq">Q / L × 1000 = ${sp(A.coolKw,1)} kW ÷ ${sp(A.sa)} CMH × 1000 = <b>${sp(A.coilIdx,2)}</b> ${A.twoCoil?'&gt; 19 → PRE-COOLING COIL + RE-COOLING COIL':'≤ 19 → 1 COOLING COIL (Pre + Re 합산)'}
 (Q = TOTAL COOLING ${sp(A.cool)} kcal/h ÷ 860 · &gt; 19 : Pre + Re cooling coil 필수 · ≤ 19 : cooling coil 1개)</div>
@@ -2103,15 +2096,12 @@ ${sp(A.reRaw)} kcal/h × ${S.coolSF} (S.F) = <b>${sp(A.re)} kcal/h</b>   (CHW ${
   ${S.coolType==='DX'?'<p class="note">※ 수냉식일 경우 적용되는 냉수(CHW) 조건 및 냉수량(LPM) 참고값입니다. 현재 공냉식 DX 선정으로 냉수는 사용하지 않습니다.</p>':''}
 
   <h3>3-3. HEATING COIL${A.heatOff?' — NOT USED (미사용)':''}</h3>
-  ${A.heatOff?'<p class="note"><b>HEATING COIL NOT USED</b> — 히팅 미사용으로 계산에서 제외 (용량 0). 하절기 재열 없음: 급기 온도 = 코일 출구 온도.</p>':`${R.oaco?(()=>{ const X=R.oaco, arA=X.heatArea/n, arC=XL.roundup(arA*S.heatSF,-2), gv=A.heatWGov==='area';
-    return `<div class="lbl">* 동절기 난방 ① — 공급 외기 가열 (O.A 100% · 리턴 없음)</div>
-  <div class="eq">E.T = 동절기 외기 ${sp(A.et,1)} ℃  →  L.T = 실내 ${rdb} ℃ (공급 외기를 실내온도까지 가열)
-${sp(A.sa)} CMH × 0.29 × (${sp(A.lt,1)} − ${sp(A.et,1)}) = ${sp(A.heatRaw)} kcal/h × ${S.heatSF} (S.F) = <b>${sp(A.heatOA)} kcal/h</b></div>
-  <div class="lbl">* 동절기 난방 ② — 면적 기준 실 난방부하 ${A.areaCmp?'':'(참고 · 미적용)'}</div>
-  <div class="eq">실 난방부하 = ${esc(X.heatUnitTxt)} = ${sp(X.heatArea)} kcal/h${n>1?` ÷ ${n}대 = ${sp(arA)} kcal/h`:''}
-${sp(arA)} kcal/h × ${S.heatSF} (S.F) = ${A.areaCmp?`<b>${sp(arC)} kcal/h</b>`:`${sp(arC)} kcal/h  → 미적용 (외기 난방만 선택)`}</div>
-  <div class="lbl">* 동절기 난방 적용</div>
-  <div class="eq">${A.areaCmp?`MAX(① ${sp(A.heatOA)}, ② ${sp(A.heatArea)}) = <b>${sp(A.heatCap)} kcal/h</b>  → ${gv?'② 면적 기준 실 난방부하':'① 공급 외기 가열'} 적용`:`① 공급 외기 가열 = <b>${sp(A.heatCap)} kcal/h</b>`}</div>`; })()
+  ${A.heatOff?'<p class="note"><b>HEATING COIL NOT USED</b> — 히팅 미사용으로 계산에서 제외 (용량 0). 하절기 재열 없음: 급기 온도 = 코일 출구 온도.</p>':`${R.oaco?(()=>{ const X=R.oaco, p0=X.per.oa, p1=X.per.area, ap=X.areaHeat;
+    const blk=(no,t,x,sel)=>`<div class="lbl">* 동절기 난방 ${no} — ${t}${sel?' ◀ 적용':' (참고 · 미적용)'}</div>
+  <div class="eq">E.T = 동절기 외기 ${sp(x.et,1)} ℃ (O.A 100% · 리턴 없음)
+L.T = ${rdb}℃ + ${sp(x.heatLoad)} ÷ (0.29 × ${sp(x.sa)}) = ${sp(x.lt,2)} ℃${x.heatLoad>0?`   (면적 난방부하 ${esc(X.heatUnitTxt)}${n>1?` ÷ ${n}대`:''})`:''}
+${sp(x.sa)} CMH × 0.29 × (${sp(x.lt,2)} − ${sp(x.et,2)}) = ${sp(x.heatRaw)} kcal/h × ${S.heatSF} (S.F) = ${sel?`<b>${sp(x.heatCap)} kcal/h</b>`:`${sp(x.heatCap)} kcal/h`}</div>`;
+    return blk('A','외기 난방만 (면적 난방부하 0)',p0,!ap)+blk('B','면적 난방부하 반영',p1,ap); })()
   :`<div class="lbl">* 동절기 난방 — WINTER HEATING  (HEATING LOAD ${sp(A.heatLoad)} kcal/h)</div>
   <div class="eq">${noRA()?`E.T = 동절기 외기 온도 (O.A 100%) = ${sp(A.et,2)} ℃`:`E.T = (${sp(A.ra)} × ${rdb}℃ + ${sp(A.oa)} × ${a.W.db}℃) ÷ ${sp(A.sa)} = ${sp(A.et,2)} ℃`}
 L.T = ${rdb}℃ + ${sp(A.heatLoad)} ÷ (0.29 × ${sp(A.sa)}) = ${sp(A.lt,2)} ℃
@@ -2121,7 +2111,7 @@ ${sp(A.sa)} CMH × 0.29 × (${sp(A.lt,2)} − ${sp(A.et,2)}) = ${sp(A.heatRaw)} 
 ${sp(A.sa)} CMH × 0.29 × (${sp(A.tsup,2)} − ${fmt(a.DP.db,2)}) = ${sp(A.reheatRaw)} kcal/h × ${S.heatSF} = <b>${sp(A.reheat)} kcal/h</b></div>
   <div class="eq">동절기 난방 ${sp(A.heatCap)} kcal/h (${sp(A.heatWKw,1)} kW) · 하절기 난방 ${sp(A.reheat)} kcal/h (${sp(A.heatSKw,1)} kW)
 → ${A.heatHP?'HEATER 선정 = 하절기 RE-HEATING':'HEATER 선정 MAX'} = <b>${sp(A.heatSel)} kcal/h</b> (${sp(A.heatKw,1)} kW)</div>
-  ${R.oaco?`<p class="note"><b>난방용량 선정 기준 — OAC 단독 공급</b> · 외조기는 리턴(R.A) 없이 100% 외기를 실내에 공급하므로, 동절기 기본 난방 용량은 공급 외기를 동절기 외기온도(${sp(A.et,1)}℃)에서 실내온도(${rdb}℃)까지 가열하는 용량(①)입니다. ${A.areaCmp?`난방 용량 옵션에서 면적 난방부하 비교를 선택하여, 면적 기준 실 난방부하(면적 × 난방 원단위, ②)를 별도로 산정하고 ①과 비교해 <b>두 값 중 큰 값</b>을 동절기 난방 용량으로 적용했습니다 (①과 ②는 합산하지 않음). 이번 계산은 ${A.heatWGov==='area'?'② 면적 기준 실 난방부하가':'① 공급 외기 가열이'} 더 커서 ${sp(A.heatCap)} kcal/h를 적용합니다.`:`난방 용량 옵션에서 외기 난방만을 선택하여 면적 기준 실 난방부하(②)는 참고값으로만 표시하고 적용하지 않았습니다.`}</p>`:''}
+  ${R.oaco?`<p class="note"><b>난방용량 선정 기준 — OAC 단독 공급</b> · 외조기는 리턴(R.A) 없이 100% 외기를 공급하므로 동절기 난방은 외기(${sp(A.et,1)}℃)를 가열하는 용량입니다. ${R.oaco.areaHeat?`"면적 난방부하 반영"을 선택하여 실의 면적 난방부하(${esc(R.oaco.heatUnitTxt)} = ${sp(R.oaco.heatArea)} kcal/h)를 L.T 식에 더해 급기 출구온도를 높였습니다 (B).`:`"외기 난방만"을 선택하여 면적 난방부하를 반영하지 않고, 공급 외기를 실내온도(${rdb}℃)까지 가열하는 용량만 계산했습니다 (A). 면적 난방부하를 반영한 값(B)은 참고로 표시합니다.`} 하절기 재열은 면적 기준 실 부하(R.S.H, 공정부하 제외 ${sp((L.total-L.proc)/n)} kcal/h)를 처리하기 위한 급기온도까지 노점 공기를 재열하는 용량입니다. ${A.heatHP?'공냉식 DX HEAT PUMP는 하절기 재열 용량을 히팅 코일 용량으로 적용합니다.':`히팅 코일 용량은 동절기 난방 ${sp(A.heatCap)}과 하절기 재열 ${sp(A.reheat)} 중 <b>큰 값 ${sp(A.heatSel)} kcal/h</b>를 적용합니다.`}</p>`:''}
   <p class="note">${A.heatHP?`<b>난방용량 선정 기준 — 공냉식 (DX HEAT PUMP)</b> · 당사 표준 실외기는 DX HEAT PUMP 타입으로, 겨울철에는 냉/난방 스위칭되어 실외기로 난방합니다. 따라서 히팅 코일은 하절기 제습 후 RE-HEATING 용량만 적용합니다. DX HEAT PUMP 실외기의 히팅 능력은 냉각용량보다 조금 높게 선정되므로, 동절기 난방 ${sp(A.heatCap)} kcal/h는 실외기(냉방 ${sp(A.cool)} kcal/h 기준)로 처리합니다.${A.hpShort?' <b>※ 동절기 난방이 냉방용량보다 커서 실외기 히팅 능력 확인 필요.</b>':''}`:`<b>난방용량 선정 기준 — 수냉식 (HEAT PUMP 미사용)</b> · 실외기 난방이 없으므로 동절기 HEATING과 하절기 RE-HEATING을 모두 계산하여 큰 값을 히팅 코일 용량으로 적용합니다.`}</p>`}
 
   <h3>3-4. HUMIDIFICATION${A.humOff?' — NOT USED (미사용)':''}</h3>
