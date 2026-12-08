@@ -686,6 +686,7 @@ function migrateState(o) {
 // ---- one room: loads, make-up air, supply air (company Excel method), BFU fan heat & S.A-based exhaust solved iteratively
 function roomCalc(I, rm, ix, DPz, rooms) {
   const W_ = [], P = DESIGN_CONDITIONS.pressure, tag = rm.name || ('ROOM ' + (ix + 1));
+  const bfuOff = I.sysMode === 'oaco' && I.oacoBfu !== true;   // OAC 단독: BFU 적용 여부 (기본 설계상 미적용 — HFB만 선정)
   const cond = rooms.find(c => c.id === rm.condId) || rooms[0];
   if (!rooms.find(c => c.id === rm.condId)) W_.push(`${tag}: 선택한 설계조건을 찾을 수 없어 첫 번째 조건을 적용했습니다.`);
   const RMr = cond.room;
@@ -769,17 +770,18 @@ function roomCalc(I, rm, ix, DPz, rooms) {
     if (oaOnly && saMax > oa) w.push(`${tag}: OAC 단독(O.A 100%) — 외기량 ${Math.round(oa).toLocaleString('en-US')} CMH가 실 S.A 기준 MAX ${Math.round(saMax).toLocaleString('en-US')} CMH(부하·C.A·온도편차)보다 작습니다. OAC 급기가 처리하는 현열은 약 ${Math.round(oa * 0.29 * Math.max(0, dT)).toLocaleString('en-US')} kcal/h (실 냉방부하 ${Math.round(L.total).toLocaleString('en-US')} kcal/h) — 부족분은 FCU 등 별도 장비로 처리하거나 "실 S.A 선정"을 선택하세요.`);
     const saBfu = saFinal + addBfu;
     const air2 = { ca, dT, saLoad, saTemp, saCa, saFinal, saMax, oaOnly, gov, govKey,achActual: vol ? saFinal / vol : 0, caACH: vol ? ca / vol : 0, saAdd: add.sa, saTotal: saFinal + add.sa, saBfu };
-    const bfuAuto = +rm.bfuCMM > 0 ? Math.max(0, XL.roundup((ca - saBfu) / +rm.bfuCMM / 60 * (+rm.bfuSF || 1), 0)) : 0;
+    const bfuAuto = bfuOff ? 0 : +rm.bfuCMM > 0 ? Math.max(0, XL.roundup((ca - saBfu) / +rm.bfuCMM / 60 * (+rm.bfuSF || 1), 0)) : 0;
     const hfb = +rm.hfbCMM > 0 ? XL.roundup(saBfu / +rm.hfbCMM / 60 * (+rm.hfbSF || 1), 0) : 0;
     return { L, air2, procRows, procDensity, procTot: { H: pH, K: pK, M: pM, N: pN, kw: pKw, mode: rm.procMode === 'power' ? 'power' : 'density', usePCW, useEx }, w, bfuAuto, hfb };
   };
-  const bfuManual = !isBlank(rm.bfuQty), fanManual = !isBlank(rm.fanLoad);
+  const bfuManual = !bfuOff && !isBlank(rm.bfuQty), fanManual = !bfuOff && !isBlank(rm.fanLoad);
   const fanOf = q => q * (+rm.bfuW || 0) * (+rm.bfuFactor || 0) * 0.86;
   let sol, bfuQty, fan;
   const run = () => { eaSa = 0;
   for (let ek = 0; ek < 40; ek++) {
     setOA();
-    if (!fanManual) {
+    if (bfuOff) { bfuQty = 0; fan = 0; sol = solve(0); }   // OAC 단독 · BFU 설계상 미적용: 수량·FAN 발열 0
+    else if (!fanManual) {
       bfuQty = bfuManual ? +rm.bfuQty : 0;
       for (let it = 0; it < 12; it++) {
         fan = fanOf(bfuQty); sol = solve(fan);
@@ -798,7 +800,7 @@ function roomCalc(I, rm, ix, DPz, rooms) {
   return { ix, id: rm.id, name: tag, building: rm.building, rm, cond, RM: RMr, area, ch, vol, persons, U, paFactor, faPP,
     L: sol.L, air2: sol.air2, proc: sol.procRows, procDensity: sol.procDensity, procTot: sol.procTot,
     oa: { pa, paFactor, fa, ea: eaTotal, eaGen, eaProc, eaSa, eaRatio: eaRatio * 100, oa, governing: (pa + eaTotal) >= fa ? 'EA+PA' : 'F.A(인원)' },
-    bfu: { auto: sol.bfuAuto, qty: bfuQty, manual: bfuManual, fanAuto: !fanManual, fan: sol.L.fan, fanCalc: fanOf(bfuQty), hfb: sol.hfb, hfbSel, hfbManual: !isBlank(rm.hfbQty) },
+    bfu: { off: bfuOff, auto: sol.bfuAuto, qty: bfuQty, manual: bfuManual, fanAuto: !fanManual, fan: sol.L.fan, fanCalc: fanOf(bfuQty), hfb: sol.hfb, hfbSel, hfbManual: !isBlank(rm.hfbQty) },
     addSa: add, warn: sol.w.concat(W_) };
 }
 
@@ -842,7 +844,7 @@ function calculate(I0) {
   R.procDensity = RR.length === 1 ? RR[0].procDensity : null;
   R.procTot = { H: sum(r => r.procTot.H), K: sum(r => r.procTot.K), M: sum(r => r.procTot.M), N: sum(r => r.procTot.N), kw: sum(r => r.procTot.kw),
     mode: RR.every(r => r.procTot.mode === 'density') ? 'density' : RR.every(r => r.procTot.mode === 'power') ? 'power' : 'mixed', usePCW: !!I.usePCW, useEx: !!I.useExhaust };
-  R.bfu = { auto: sum(r => r.bfu.auto), qty: sum(r => r.bfu.qty), fan: L.fan, hfb: sum(r => r.bfu.hfb), hfbSel: sum(r => r.bfu.hfbSel),
+  R.bfu = { off: RR.every(r => r.bfu.off), auto: sum(r => r.bfu.auto), qty: sum(r => r.bfu.qty), fan: L.fan, hfb: sum(r => r.bfu.hfb), hfbSel: sum(r => r.bfu.hfbSel),
     manual: RR.some(r => r.bfu.manual), hfbManual: RR.some(r => r.bfu.hfbManual), fanAuto: RR.every(r => r.bfu.fanAuto), recirc: Math.max(0, R.air2.ca - sum(r => r.air2.saBfu)) };
 
   // ---- AHU capacity: whole zone (as 1 unit) and per unit (÷ AHU 대수)
@@ -927,7 +929,7 @@ const DEFAULTS = {
     { name: 'DUCT', unit: 0.1, qty: 270, uLabel: 'mmAq/m' }, { name: 'DUCT FITTING (Duct × 100%)', unit: 27, link: 'duct' },
   ],
   chillerRT: 0, chillerQty: '', wcChillerRT: 0, wcChillerQty: '', chTab: 'air',
-  sysMode: 'ahu', oacoAreaHeat: false, oacoSaBasis: 'oa', oac: { tag: 'OAC-101', qty: 1, db: 20, rh: 95, ah: 0.014001, h: 13.31, ahus: [] },
+  sysMode: 'ahu', oacoAreaHeat: false, oacoBfu: false, oacoSaBasis: 'oa', oac: { tag: 'OAC-101', qty: 1, db: 20, rh: 95, ah: 0.014001, h: 13.31, ahus: [] },
 };
 if (typeof module !== 'undefined') module.exports = { calculate, DEFAULTS, defaultRoom, migrateState, absHum, enth, DESIGN_CONDITIONS };
 
@@ -945,6 +947,9 @@ const PHRASES = {"BFU·HFB 수량 계산 반영": ["Include in BFU·HFB qty", "T
   '외조기(OAC)가 룸 부족 외기를 직접 급기 (100% 외기)': ['OAC supplies the room make-up air directly (100% O.A)','OAC cấp trực tiếp gió tươi bổ sung cho phòng (100% O.A)'],
   '외기 난방만': ['O.A heating only','Chỉ sưởi gió tươi'],
   '면적 난방부하 반영': ['Include area heating load','Tính tải sưởi theo diện tích'],
+  '설계상 미적용': ['Not applied (by design)','Không áp dụng (theo thiết kế)'],
+  'BFU 미적용': ['BFU not applied','Không dùng BFU'],
+  'BFU 적용': ['BFU applied','Dùng BFU'],
   '외기 가열 · 실 면적 난방부하 비교 → 큰 값 적용': ['O.A heating vs room area heating load → larger applied','Gia nhiệt gió tươi vs tải sưởi theo diện tích → lấy giá trị lớn'],
   '면적 난방부하': ['area heating load','tải sưởi theo diện tích'],
   'OAC 급기량': ['OAC supply air','Lưu lượng cấp OAC'],
@@ -1275,6 +1280,7 @@ document.addEventListener('click', e=>{
       if(S.sysMode==='oaco' && prev!=='oaco' && /^AHU/i.test(S.ahuTag||'')) S.ahuTag=S.ahuTag.replace(/^AHU/i,'OAC');
       if(S.sysMode!=='oaco' && prev==='oaco' && /^OAC/i.test(S.ahuTag||'')) S.ahuTag=S.ahuTag.replace(/^OAC/i,'AHU');
       rebuild(); toast(S.sysMode==='oac'?'OAC + AHU 방식: AHU 외기 = OAC 토출 공기로 계산합니다. "OAC 외조기" 탭에서 설정하세요.':S.sysMode==='oaco'?'OAC 단독 공급: 외조기가 룸 부족 외기를 직접 급기합니다. 난방 용량 산정 방식을 선택하세요.':'AHU 단독 방식: AHU가 외기를 직접 도입합니다.'); return; } }
+  { const bb=t.closest&&t.closest('[data-oacobfu]'); if(bb){ S.oacoBfu=bb.dataset.oacobfu==='1'; rebuild(); toast(S.oacoBfu?'BFU 적용: (C.A − S.A) 부족분으로 BFU 수량을 계산합니다.':'BFU 설계상 미적용: BFU 수량·FAN 발열을 계산하지 않고 HFB만 선정합니다.'); return; } }
   { const hb=t.closest&&t.closest('[data-oacoheat]'); if(hb){ S.oacoAreaHeat=hb.dataset.oacoheat==='1'; rebuild(); toast(S.oacoAreaHeat?'OAC 난방: 면적 난방부하를 반영해 동절기 난방을 계산합니다 (하절기 재열과 비교해 큰 값 적용).':'OAC 난방: 공급 외기 가열만 동절기 난방으로 계산합니다 (하절기 재열과 비교해 큰 값 적용).'); return; } }
   { const gb=t.closest&&t.closest('[data-goto]'); if(gb){ show(gb.dataset.goto); return; } }
   if(t.id==='addOacAhu'){ S.oac.ahus=(S.oac.ahus||[]).concat([{tag:'AHU-'+(102+(S.oac.ahus||[]).length),qty:1,oa:0,src:'manual'}]); rebuild(); return; }
@@ -1313,6 +1319,9 @@ function sysBarHTML(){
       <div class="sb-opt"><span class="sb-l">난방 용량</span><div class="seg" role="group" aria-label="OAC 난방 용량 산정">
         <button type="button" data-oacoheat="0" aria-pressed="${S.oacoAreaHeat!==true}"><b>외기 난방만</b><small>공급 외기를 실내온도까지 가열 (면적 난방부하 0)</small></button>
         <button type="button" data-oacoheat="1" aria-pressed="${S.oacoAreaHeat===true}"><b>면적 난방부하 반영</b><small>외기 가열 · 실 면적 난방부하 비교 → 큰 값 적용</small></button></div></div>
+      <div class="sb-opt"><span class="sb-l">BFU</span><div class="seg" role="group" aria-label="BFU 적용 여부">
+        <button type="button" data-oacobfu="0" aria-pressed="${S.oacoBfu!==true}"><b>BFU 미적용</b><small>설계상 미적용 · 외기량 기준 HFB만 선정</small></button>
+        <button type="button" data-oacobfu="1" aria-pressed="${S.oacoBfu===true}"><b>BFU 적용</b><small>C.A − S.A 부족분을 BFU로 순환</small></button></div></div>
       <p class="u sb-note">OAC 급기량 = 외기량 O.A (100% 외기 · 리턴 없음) · 두 난방 방식의 결과는 오른쪽 "OAC 단독 · 난방 용량 비교"에서 함께 확인됩니다 · 선택한 방식이 최종 용량·보고서에 적용</p></div>`:''}</div>`;
 }
 function oacHTML(){
@@ -1414,13 +1423,13 @@ function roomResultsHTML(){
     return `<tr><td class="c">${r.ix+1}</td><td>${esc(r.name)}</td><td class="n">${fmt(r.area)}</td><td class="n">${fmt(r.vol)}</td><td class="n">${fmt(r.L.total)}</td><td class="n" style="color:${out?'var(--warn)':'var(--ok)'}">${fmt(r.L.density,1)}</td>
       <td class="n">${fmt(r.L.heat)}</td><td class="n">${fmt(r.oa.ea)}</td><td class="n">${fmt(r.oa.oa)}</td><td class="n">${fmt(a.dT,2)}</td>
       ${c.map((v,j)=>`<td class="n${j===gi?' sel':''}">${fmt(v)}</td>`).join('')}<td class="n" title="${esc(addSaWhy(r.addSa))}">${a.saAdd>0?fmt(a.saAdd):'-'}</td><td class="n fin">${fmt(a.saTotal)}</td><td class="c"><span class="pill">${nums[gi]}${a.saAdd>0?'+':''}</span></td>
-      <td class="n">${fmt(a.ca)}</td><td class="n">${fmt(r.bfu.qty)}</td><td class="n">${fmt(r.bfu.hfbSel)}</td><td class="n">${fmt(a.achActual,1)}</td></tr>`; };
+      <td class="n">${fmt(a.ca)}</td><td class="n">${r.bfu.off?'<span style="color:var(--muted);font-size:11px">미적용</span>':fmt(r.bfu.qty)}</td><td class="n">${fmt(r.bfu.hfbSel)}</td><td class="n">${fmt(a.achActual,1)}</td></tr>`; };
   const L=R.load, a2=R.air2;
   return `<table class="tbl-in rres"><thead><tr><th>#</th><th>실명</th><th>면적<small>m²</small></th><th>체적<small>m³</small></th><th>냉방부하<small>kcal/h</small></th><th>밀도<small>kcal/h·m²</small></th><th>난방<small>kcal/h</small></th>
     <th>총 배기<small>CMH</small></th><th>O.A<small>CMH</small></th><th>ΔT<small>℃</small></th><th>① 부하 S.A</th><th>② O.A</th><th>③ C.A×50%</th><th>④ 온도편차</th><th>추가 S/A<small>CMH</small></th><th>최종 S.A<small>CMH</small></th><th>근거</th><th>C.A<small>CMH</small></th><th>BFU</th><th>HFB</th><th>환기<small>회/h</small></th></tr></thead>
     <tbody>${RR.map(row).join('')}</tbody>
     <tfoot><tr><td></td><td>TOTAL (${RR.length})</td><td class="n">${fmt(R.room.area)}</td><td class="n">${fmt(R.room.vol)}</td><td class="n">${fmt(L.total)}</td><td class="n">${fmt(L.density,1)}</td><td class="n">${fmt(L.heat)}</td><td class="n">${fmt(R.oa.ea)}</td><td class="n">${fmt(R.oa.oa)}</td><td></td>
-    <td class="n">${fmt(a2.saLoad)}</td><td class="n">${fmt(R.oa.oa)}</td><td class="n">${fmt(a2.saCa)}</td><td class="n">${fmt(a2.saTemp)}</td><td class="n">${a2.saAdd>0?fmt(a2.saAdd):'-'}</td><td class="n fin">${fmt(a2.saFinal)}</td><td class="c">Σ</td><td class="n">${fmt(a2.ca)}</td><td class="n">${fmt(R.bfu.qty)}</td><td class="n">${fmt(R.bfu.hfbSel)}</td><td class="n">${fmt(a2.achActual,1)}</td></tr></tfoot></table>
+    <td class="n">${fmt(a2.saLoad)}</td><td class="n">${fmt(R.oa.oa)}</td><td class="n">${fmt(a2.saCa)}</td><td class="n">${fmt(a2.saTemp)}</td><td class="n">${a2.saAdd>0?fmt(a2.saAdd):'-'}</td><td class="n fin">${fmt(a2.saFinal)}</td><td class="c">Σ</td><td class="n">${fmt(a2.ca)}</td><td class="n">${R.bfu.off?'<span style="color:var(--muted);font-size:11px">미적용</span>':fmt(R.bfu.qty)}</td><td class="n">${fmt(R.bfu.hfbSel)}</td><td class="n">${fmt(a2.achActual,1)}</td></tr></tfoot></table>
     <p class="u" style="margin:6px 0 0;font-size:11.5px">최종 S.A = 룸별 MAX(① 부하/ΔT, ② 외기량, ③ C.A × 50%, ④ 온도편차 환기) + 추가 S/A — 파란 칸이 선정 기준 · 공조기 S.A = 룸별 최종 S.A 합계 · 코일 출구(노점) ${esc(R.air.applied.name)} ${fmt(R.air.DP.db,2)}℃ 기준</p>`;
 }
 function update(){
@@ -1434,6 +1443,7 @@ function update(){
     for(const k in calcAuto){ const el=$(`ra_${i}_${k}`); if(!el) continue; delete el.dataset.koplaceholder; delete el.dataset.kotitle; el.placeholder=fmt(...calcAuto[k]); el.title=k==='densityKw'&&r.procMode==='power'?'공정부하를 알 때: 생산설비 전기용량 kW 입력':`자동: ${AUTO_BASIS[k](r)}`; if(k==='densityKw'&&r.procMode==='power') el.placeholder='kW 입력'; }
     const pw=r.procMode==='power';
     ['targetDensity'].forEach(k=>{ const el=document.querySelector(`[data-rm="${i}"][data-f="${k}"]`); if(el){ el.disabled=pw; el.classList.toggle('dis',pw); } });
+    ['bfuCMM','bfuSF','bfuW','bfuFactor','bfuQty','fanLoad'].forEach(k=>{ const el=document.querySelector(`[data-rm="${i}"][data-f="${k}"]`)||$(`ra_${i}_${k}`); if(el){ el.disabled=rr.bfu.off; el.classList.toggle('dis',rr.bfu.off); if(rr.bfu.off&&(k==='bfuQty'||k==='fanLoad')){ el.placeholder='미적용'; el.title='BFU 설계상 미적용 (OAC 단독 공급)'; } } });
 
     { const el=$(`ra_${i}_densityKw`); if(el){ el.classList.toggle('kwreq', pw && !(+r.densityKw>0)); } }
     { const pt=rr.procTot, d=rr.procDensity, so=(k,v,t)=>{ const e=$(`ro_${i}__${k}`); if(e){ e.innerHTML=v; e.title=t||''; } };
@@ -1455,14 +1465,15 @@ function update(){
     { const vv=$(`ro_${i}__vol`); if(vv){ vv.textContent=fmt(rr.vol); vv.title=`면적 ${fmt(rr.area)} × 천장고 ${rr.ch}`; } }
     { const el=$(`rsum_${i}`); if(el){ const U=rr.U, d0=defaultRoom(1), stdKeys=RCOLS.filter(g=>g.std).flatMap(g=>g.c).filter(c=>c[3]!=='out').map(c=>c[0]);
         const man=stdKeys.filter(k=>AUTO_KEYS.includes(k)||['bfuQty','fanLoad','hfbQty'].includes(k)?!isBlank(r[k]):String(r[k])!==String(d0[k])).length;
-        el.innerHTML=`건물 ${fmt(U.bldg)} · 난방 ${fmt(U.heat)} · 조명 ${fmt(U.light)}×${U.lightF} · 인체 ${fmt(U.personSH)} · S.F ${fmt(U.sf)}% <span class="sep">|</span> C.A ${fmt(U.ach)}회 · 온도편차 ${fmt(U.tempACH)}회 <span class="sep">|</span> BFU ${fmt(rr.bfu.qty)}대 · HFB ${fmt(rr.bfu.hfbSel)}대${man?` <span class="pill w" style="font-size:10px">직접 입력 ${man}</span>`:''}`; } }
+        el.innerHTML=`건물 ${fmt(U.bldg)} · 난방 ${fmt(U.heat)} · 조명 ${fmt(U.light)}×${U.lightF} · 인체 ${fmt(U.personSH)} · S.F ${fmt(U.sf)}% <span class="sep">|</span> C.A ${fmt(U.ach)}회 · 온도편차 ${fmt(U.tempACH)}회 <span class="sep">|</span> BFU ${rr.bfu.off?'미적용':fmt(rr.bfu.qty)+'대'} · HFB ${fmt(rr.bfu.hfbSel)}대${man?` <span class="pill w" style="font-size:10px">직접 입력 ${man}</span>`:''}`; } }
     { const bc=$(`bfucalc_${i}`); if(bc){ const a=rr.air2, b=rr.bfu, cmm=+r.bfuCMM||0, sf=+r.bfuSF||1, diff=a.ca-a.saBfu, sl=rr.addSa.inc?`S.A ${fmt(a.saBfu)} (선정 ${fmt(a.saFinal)} + 추가 S/A ${fmt(a.saAdd)})`:`S.A ${fmt(a.saFinal)}`;
         let l1;
-        if(b.manual) l1=`<span class="tt">① BFU 수량</span>직접 입력 <b>${fmt(b.qty)}대</b> (자동 계산값 ${fmt(b.auto)}대)`;
+        if(b.off) l1=`<span class="tt">① BFU 수량</span><b>설계상 미적용</b> <span class="hint">· OAC 단독 공급 — BFU 없이 외기량(S.A) 기준 HFB만 선정 (상단 "BFU" 옵션에서 변경)</span>`;
+        else if(b.manual) l1=`<span class="tt">① BFU 수량</span>직접 입력 <b>${fmt(b.qty)}대</b> (자동 계산값 ${fmt(b.auto)}대)`;
         else if(!(cmm>0)) l1=`<span class="tt">① BFU 수량</span><b>0대</b> <span class="hint">· BFU CMM이 0이라 계산하지 않음</span>`;
         else { l1=`<span class="tt">① BFU 수량</span>(C.A ${fmt(a.ca)} − ${sl}) ÷ ${fmt(cmm)} CMM ÷ 60 × ${sf} = ${fmt(Math.max(0,diff)/cmm/60*sf,2)} → <b>${fmt(b.qty)}대</b> (올림)`;
           if(b.qty===0) l1+=`<br><span class="hint">⚠ BFU 0대 사유: 급기량 S.A ${fmt(a.saBfu)} CMH ≥ 순환풍량 C.A ${fmt(a.ca)} CMH (${esc(a.gov)} 기준) — 청정도 유지 환기량(C.A)을 AHU 급기만으로 이미 충족하므로 BFU로 추가 순환할 풍량이 없음</span>`; }
-        const l2=`<span class="tt">② FAN 발열</span>${!isBlank(r.fanLoad)?`직접 입력 <b>${fmt(rr.L.fan,1)} kcal/h</b>`:`${fmt(b.qty)}대 × ${fmt(+r.bfuW||0)} W × ${r.bfuFactor} × 0.86 = <b>${fmt(rr.L.fan,1)} kcal/h</b>`}`;
+        const l2=b.off?`<span class="tt">② FAN 발열</span><b>0 kcal/h</b> <span class="hint">· BFU 설계상 미적용</span>`:`<span class="tt">② FAN 발열</span>${!isBlank(r.fanLoad)?`직접 입력 <b>${fmt(rr.L.fan,1)} kcal/h</b>`:`${fmt(b.qty)}대 × ${fmt(+r.bfuW||0)} W × ${r.bfuFactor} × 0.86 = <b>${fmt(rr.L.fan,1)} kcal/h</b>`}`;
         const l3=`<span class="tt">③ HFB 수량</span>${b.hfbManual?`직접 입력 <b>${fmt(b.hfbSel)}대</b> (자동 ${fmt(b.hfb)}대)`:`${sl} ÷ ${fmt(+r.hfbCMM||0)} CMM ÷ 60 × ${r.hfbSF} → <b>${fmt(b.hfbSel)}대</b> (올림)`}`;
         bc.innerHTML=[l1,l2,l3].join('<br>'); } }
     { const ad=rr.addSa, a=rr.air2, el=$(`addsa_${i}`), fm=$(`addsacalc_${i}`), ar=$(`ra_${i}_addSaArea`);
@@ -1606,7 +1617,7 @@ function renderSide(){
       <div><span>인체 (PERSON)</span><b>${fmt(L.person)} kcal/h</b></div>
       <div><span>조명 (LIGHTING)</span><b>${fmt(L.light)} kcal/h</b></div>
       <div><span>공정장비 (PROCESS EQUIP.) <span class="pill">${R.procTot.mode==='density'?(one?`면적당 ${fmt(r0.U.target)} 기준`:'면적당 기준'):R.procTot.mode==='power'?'장비 전력 입력':'룸별 혼합'}</span></span><b>${fmt(L.proc)} kcal/h</b></div>
-      <div><span>FAN (BFU)</span><b>${fmt(L.fan)} kcal/h</b></div>
+      <div><span>FAN (BFU)</span><b>${R.bfu.off?'<small style="margin:0">설계상 미적용</small> 0':fmt(L.fan)} kcal/h</b></div>
       <div><span>소계</span><b>${fmt(L.sub)} kcal/h</b></div>
       <div style="background:var(--tint);padding-left:6px;padding-right:6px"><span><b style="font-family:var(--f-body);font-weight:700">합계 TOTAL</b> (S.F : ${one?fmt(r0.U.sf)+'%':'룸별'})</span><b style="font-weight:700">${fmt(L.total)} kcal/h</b></div>
       <div><span>난방부하 (면적 × 원단위)${R.oaco?` <span class="pill${R.oaco.areaHeat?'':' w'}">${R.oaco.areaHeat?'OAC 난방에 반영':'OAC 난방 미반영'}</span>`:''}</span><b>${fmt(L.heat)} kcal/h</b></div>
@@ -1616,8 +1627,8 @@ function renderSide(){
     <div class="list">
       <div><span>총 배기 E.A<small style="display:block;color:var(--muted);font-size:11px">일반 ${fmt(R.oa.eaGen)} + 공정 ${fmt(R.oa.eaProc)} + S.A 기준 ${fmt(R.oa.eaSa)}${one?` (${fmt(r0.oa.eaRatio)}%)`:''}</small></span><b>${fmt(R.oa.ea)} CMH</b></div>
       <div><span>O.A 결정 근거</span><span class="pill">${esc(R.oa.governing)}</span></div>
-      <div><span>BFU 선정${one?` (${r0.rm.bfuCMM} CMM)`:' (합계)'}</span><b>${fmt(R.bfu.qty)} 대<small>${R.bfu.manual?'직접 입력 포함':'자동'}</small></b></div>
-      <div><span>BFU FAN 발열</span><b>${fmt(R.load.fan,1)} kcal/h</b></div>
+      ${R.bfu.off?`<div><span>BFU 선정</span><span class="pill">설계상 미적용</span></div>`:`<div><span>BFU 선정${one?` (${r0.rm.bfuCMM} CMM)`:' (합계)'}</span><b>${fmt(R.bfu.qty)} 대<small>${R.bfu.manual?'직접 입력 포함':'자동'}</small></b></div>
+      <div><span>BFU FAN 발열</span><b>${fmt(R.load.fan,1)} kcal/h</b></div>`}
       <div><span>HFB 수량${one?` (${r0.rm.hfbCMM} CMM)`:' (합계)'}</span><b>${fmt(R.bfu.hfbSel)} 대<small>${R.bfu.hfbManual?'직접 입력 포함':'자동'}</small></b></div>
       <div><span>S.A 환기횟수 환산</span><b>${fmt(a2.achActual,1)} 회/h</b></div>
     </div>`;
@@ -2036,7 +2047,7 @@ ${RR.map(r=>{ const q=r.oa, sa=r.air2.saFinal; return `${esc(r.name)}: E.A = ${f
    ${RR.map(r=>`<tr>${td(r.name,0,'')}${td(r.L.bldg)}${td(r.L.person)}${td(r.L.light)}${td(r.L.proc)}${td(r.L.fan,1)}${td(r.U.sf)}<td class="n hl">${fmt(r.L.total)}</td>${td(r.L.density,1)}${td(r.L.heat)}</tr>`).join('')}
    <tr class="tot"><td>TOTAL</td>${td(L.bldg)}${td(L.person)}${td(L.light)}${td(L.proc)}${td(L.fan,1)}<td></td><td class="n hl">${fmt(L.total)}</td>${td(L.density,1)}${td(L.heat)}</tr></table>
   <div class="eq">BUILDING = unit × AREA · PERSON = kcal/h·人 × PERSONS · LIGHTING = unit (by lux) × AREA × factor · FAN = BFU × W × factor × 0.86
-${RR.map(r=>`${esc(r.name)}:\n  BUILDING ${r.U.bldg}×${fmt(r.area)}\n  PERSON ${r.U.personSH}×${fmt(r.persons)}\n  LIGHTING ${r.U.light}×${fmt(r.area)}×${r.U.lightF}\n  FAN BFU ${fmt(r.bfu.qty)}×${fmt(+r.rm.bfuW)}×${r.rm.bfuFactor}×0.86\n  HEATING ${r.U.heat}×${fmt(r.area)}`).join('\n')}</div>`;
+${RR.map(r=>`${esc(r.name)}:\n  BUILDING ${r.U.bldg}×${fmt(r.area)}\n  PERSON ${r.U.personSH}×${fmt(r.persons)}\n  LIGHTING ${r.U.light}×${fmt(r.area)}×${r.U.lightF}\n  FAN BFU ${r.bfu.off?'— 설계상 미적용 (NOT APPLIED) = 0':`${fmt(r.bfu.qty)}×${fmt(+r.rm.bfuW)}×${r.rm.bfuFactor}×0.86`}\n  HEATING ${r.U.heat}×${fmt(r.area)}`).join('\n')}</div>`;
   pages.push(p3);
 
   // p3b: 2-5 air volume (room rows) + 2-6
@@ -2053,12 +2064,13 @@ ${RR.map(r=>`${esc(r.name)}:\n  BUILDING ${r.U.bldg}×${fmt(r.area)}\n  PERSON $
 FINAL S.A = MAX(①②③④) + ADD. S/A per room · AHU S.A = Σ rooms</div>
   ${RR.some(r=>r.air2.saAdd>0)?`<p class="note"><b>* 추가 S/A 적용 사유 (ADDITIONAL SUPPLY AIR)</b>${RR.filter(r=>r.air2.saAdd>0).map(r=>`<br>* ${esc(r.name)}: ${r.addSa.type==='cond'?'천정결로 방지용 급기 (CEILING CONDENSATION PREVENTION)':'기타 (OTHERS)'} = ${addSaWhy(r.addSa)} → 최종 S.A ${fmt(r.air2.saFinal)} + ${fmt(r.air2.saAdd)} = <b>${fmt(r.air2.saTotal)} CMH</b> · BFU·HFB 수량 계산 ${r.addSa.inc?'반영':'미반영'}`).join('')}</p>`:''}
   <table class="rt"><tr><th>ROOM NAME</th><th>C.A<br>(CMH)</th><th>C.A BASIS</th><th>BFU<br>(EA)</th><th>BFU BASIS (C.A − S.A)</th><th>HFB<br>(EA)</th><th>HFB BASIS (S.A)</th></tr>
-   ${RR.map(r=>`<tr>${td(r.name,0,'')}${td(r.air2.ca)}${td(`${fmt(r.vol)} m³ × ${r.U.ach} (${clsL(r)})`,0,'')}${td(r.bfu.qty)}${td(`(${fmt(r.air2.ca)}−${fmt(r.air2.saBfu)}) ÷ ${r.rm.bfuCMM} ÷ 60 × ${r.rm.bfuSF}${r.bfu.manual?' (manual)':''}`,0,'')}${td(r.bfu.hfbSel)}${td(`${fmt(r.air2.saBfu)}${r.addSa.inc?' (incl. ADD.)':''} ÷ ${r.rm.hfbCMM} ÷ 60 × ${r.rm.hfbSF}${r.bfu.hfbManual?' (manual)':''}`,0,'')}</tr>`).join('')}
-   ${one?'':`<tr class="tot"><td>TOTAL</td>${td(a2.ca)}<td></td>${td(R.bfu.qty)}<td></td>${td(R.bfu.hfbSel)}<td></td></tr>`}</table>
-  <p class="note">* BFU 수량 = (C.A − S.A) ÷ BFU CMM ÷ 60 × 여유율 (올림) — 청정도 유지 순환풍량(C.A) 중 AHU 급기(S.A)로 부족한 풍량을 BFU로 보충 · HFB 수량 = S.A ÷ HFB CMM ÷ 60 × 여유율 (올림)${RR.map(r=>{
+   ${RR.map(r=>`<tr>${td(r.name,0,'')}${td(r.air2.ca)}${td(`${fmt(r.vol)} m³ × ${r.U.ach} (${clsL(r)})`,0,'')}${r.bfu.off?td('-',0,'c')+td('설계상 미적용 (NOT APPLIED)',0,'c'):td(r.bfu.qty)+td(`(${fmt(r.air2.ca)}−${fmt(r.air2.saBfu)}) ÷ ${r.rm.bfuCMM} ÷ 60 × ${r.rm.bfuSF}${r.bfu.manual?' (manual)':''}`,0,'')}${td(r.bfu.hfbSel)}${td(`${fmt(r.air2.saBfu)}${r.addSa.inc?' (incl. ADD.)':''} ÷ ${r.rm.hfbCMM} ÷ 60 × ${r.rm.hfbSF}${r.bfu.hfbManual?' (manual)':''}`,0,'')}</tr>`).join('')}
+   ${one?'':`<tr class="tot"><td>TOTAL</td>${td(a2.ca)}<td></td>${R.bfu.off?td('-',0,'c'):td(R.bfu.qty)}<td></td>${td(R.bfu.hfbSel)}<td></td></tr>`}</table>
+  <p class="note">${R.bfu.off?`* <b>BFU 설계상 미적용</b> — OAC 단독 공급 방식으로 BFU를 두지 않고, 외조기 급기(외기량 S.A) 기준으로 HFB만 선정 (BFU 수량·FAN 발열 0) · `:'* BFU 수량 = (C.A − S.A) ÷ BFU CMM ÷ 60 × 여유율 (올림) — 청정도 유지 순환풍량(C.A) 중 AHU 급기(S.A)로 부족한 풍량을 BFU로 보충 · '}HFB 수량 = S.A ÷ HFB CMM ÷ 60 × 여유율 (올림)${RR.map(r=>{
     const x=r.air2, b=r.bfu, gi=gk.indexOf(x.govKey), nm=one?'':`${esc(r.name)}: `;
     let s;
-    if(b.manual) s=`BFU ${fmt(b.qty)}대 직접 입력 (자동 계산값 ${fmt(b.auto)}대)`;
+    if(b.off) s=`BFU 설계상 미적용 — HFB ${fmt(b.hfbSel)}대 (S.A ${fmt(x.saBfu)} CMH 기준)`;
+    else if(b.manual) s=`BFU ${fmt(b.qty)}대 직접 입력 (자동 계산값 ${fmt(b.auto)}대)`;
     else if(!(+r.rm.bfuCMM>0)) s=`BFU 0대 — BFU CMM이 0이라 계산하지 않음`;
     else if(b.qty===0) s=`BFU 0대 사유: 급기량 S.A ${fmt(x.saBfu)} CMH ≥ 순환풍량 C.A ${fmt(x.ca)} CMH (${nums[gi]||''} ${esc(x.gov)} 기준) — 청정도 유지 환기량(C.A)을 AHU 급기만으로 이미 충족하므로 BFU로 추가 순환할 풍량이 없음`;
     else s=`BFU ${fmt(b.qty)}대 — C.A ${fmt(x.ca)} CMH 대비 S.A 부족분 ${fmt(x.ca-x.saBfu)} CMH를 BFU로 추가 순환`;
